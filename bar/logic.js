@@ -148,7 +148,8 @@ function buildItems(tabs, clients, map, order) {
 }
 
 // The four places a page can have, drawn: the parts of the screen as "x,y,w,h" from 0 to 1, its own one with a star.
-var shapes = {alone: "0,0,1,1*", beside: "0,0,.5,1 .5,0,.5,1*", float: "0,0,1,1 .25,.22,.5,.56*", bar: "0,0,.3,1 .3,0,.7,1 0,.5,.3,.5*"}
+// The bar is one of these parts, always at the top left: a page can go under it as well as beside another one.
+var shapes = {alone: "0,0,.28,1 .28,0,.72,1*", beside: "0,0,.28,1 .28,0,.36,1 .64,0,.36,1*", float: "0,0,.28,1 .28,0,.72,1 .44,.22,.4,.56*", bar: "0,0,.28,.5 .28,0,.72,1 0,.5,.28,.5*"}
 // Where a row is on the screen, drawn the same way, for a page shown together with others, one that floats and the one
 // at the bottom of the bar. Nothing for the rest.
 function sketch(item, clients) {
@@ -494,6 +495,11 @@ function batteryState(unplugged, status) { return unplugged ? "battery" : status
 function stepped(value, by, step) { return by > 0 ? Math.floor(value / step + 1e-6) * step + step : Math.ceil(value / step - 1e-6) * step - step }
 
 // A date that fits: its last words go first, the time always stays.
+// The time as it is, the rest of the date in a quieter colour.
+function timed(text, quiet) {
+    const safe = t => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/ {2}/g, "&nbsp; ")
+    return text.split(/(\d{1,2}:\d{2}(?::\d{2})?(?:\s?[ap]\.?m\.?(?![a-z]))?)/i).map((t, i) => !t ? "" : i % 2 ? safe(t) : '<font color="' + quiet + '">' + safe(t) + "</font>").join("")
+}
 function shorter(text, room, measure) {
     const words = text.split(/(\s+)/), time = w => /\d:\d|^[ap]\.?m\.?$/i.test(w)
     const out = () => words.join("").replace(/[\s·|,\/–—-]+$/, "").replace(/^[\s·|,\/–—-]+/, "")

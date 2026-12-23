@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const {execute,state} = require('../extension/worker.js');
+const {execute,state,filled} = require('../extension/worker.js');
 
 test('tiles use existing tab identity, target the focused window and merge without reload', async () => {
   let seq=30;
@@ -57,4 +57,12 @@ test('tiles use existing tab identity, target the focused window and merge witho
   assert.deepEqual((await state()).map(t=>t.url).sort(),['https://example.com/a','https://example.com/b','https://example.com/c','https://example.com/d']);
   assert.ok([11,12,13].every(id=>tab(id)));
   delete global.chrome;
+});
+
+test('the shape of what fills a page comes from the frame on full screen, or from the one it holds', () => {
+  const none={full:false,holds:false,area:0,shape:0,loose:false}, film={...none,area:900,shape:16/9};
+  assert.equal(filled([none,film]),null);
+  assert.deepEqual(filled([{...none,full:true},{...film,full:true}]),{shape:1.7778,loose:false});
+  assert.deepEqual(filled([{...none,full:true,holds:true},{...film,area:5,shape:3},film]),{shape:1.7778,loose:false});
+  assert.deepEqual(filled([{...film,full:true,shape:2,area:1},film]),{shape:2,loose:false}); assert.equal(filled([null,undefined]),null);
 });

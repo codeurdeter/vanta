@@ -755,13 +755,24 @@ ShellRoot {
     property real lowHeight: 0
     // Height of what keeps its own shape (a game, a player), for a width of 1.
     property real lowShape: .75
+    // A video or a game on the full screen of its page: the width of the bar gives the height, nothing black is left.
+    // Width for a height of 1, 0 for the rest. A game that fills whatever it is given keeps the height it has.
+    property real lowFill: 0
+    property var askedShape: ({})
+    function lowLook() {
+        const i = lowItem, t = i && i.kind === "tab" ? tabs.find(t => t.id === i.id) : null
+        if (!t || !t.fill) lowFill = 0
+        else if (!t.fill.loose) lowFill = Math.max(.2, Math.min(5, t.fill.shape))
+        if (t && online && askedShape[t.id] !== t.windowId) { askedShape[t.id] = t.windowId; send("shape", {id: t.id}) }
+    }
+    onLowItemChanged: lowLook()
     readonly property var lowItem: low ? all.find(i => i.key === low.key) || null : null
     readonly property var lowWin: lowItem ? windows.find(w => w.address === lowItem.address) || null : null
     readonly property bool lowDocked: !!lowWin && Logic.docked(lowWin)
     readonly property real lowWide: panel.width - Px.gap
     // All the room there is.
     readonly property real lowMost: Math.max(60, body.height - sheet.others)
-    readonly property real lowTall: Px.at(lowHeight > 1 ? Math.min(lowMost, lowHeight) : Math.min(body.height * .6, lowWide * lowShape))
+    readonly property real lowTall: Px.at(lowFill > 0 ? Math.min(lowMost, lowWide / lowFill) : lowHeight > 1 ? Math.min(lowMost, lowHeight) : Math.min(body.height * .6, lowWide * lowShape))
     readonly property real lowTop: body.y + bottom.y + lowView.y
     readonly property bool lowOpen: lowDocked && lowView.visible
     // Where the window goes: a little larger than the hole when the zoom gives fractions, never smaller.
@@ -796,27 +807,25 @@ ShellRoot {
         if (text !== lowPlaced) calls.push('hl.dsp.window.resize({x=' + b.w + ',y=' + b.h + ',' + a + '})', 'hl.dsp.window.move({x=' + b.x + ',y=' + b.y + ',' + a + '})')
         if (away || !w.pinned) calls.push(moveCall(w.address, '"+0"', false), 'hl.dsp.window.pin({action="enable",' + a + '})')
         if (!calls.length) return
-        lowPlaced = text; lowFit.restart()
+        lowPlaced = text
         dispatch(calls)
         change(w.address, {pinned: true, workspace: away && focused ? focused.workspace : w.workspace})
     }
-    // One that refuses to be so narrow: the bar makes room for it.
-    Timer {
-        id: lowFit; interval: 700
-        onTriggered: {
-            const w = root.lowWin
-            if (!w || !root.lowDocked || !root.expanded || root.sizing || w.size[0] <= root.lowBox.w + 1 || root.barWidth >= root.barMost) return
-            root.barWidth = Math.min(root.barMost, w.size[0] + Math.ceil(Px.gap)); root.setting("set_bar", {width: root.barWidth})
-        }
-    }
-    function lowPut(item, height) {
+    // A game or a player of the system does not say its shape: it is read on the screen, from the black it leaves around
+    // its picture. Looked at once it is in place, and when it shows something else.
+    readonly property string lowNamed: lowOpen && lowWin && !Logic.bends(lowWin) && lowWin.pinned ? lowWin.address + lowWin.title : ""
+    onLowNamedChanged: if (lowNamed) lowRead.restart()
+    Timer { id: lowRead; interval: 900; onTriggered: if (root.lowNamed && !root.sizing) { const b = root.lowBox; lowFrame.command = [root.tool, "frame", b.x + "," + b.y + " " + b.w + "x" + b.h]; lowFrame.running = true } }
+    Process { id: lowFrame; stdout: StdioCollector { onStreamFinished: { const s = Number(text); if (s > .1 && root.lowNamed) { root.lowShape = 1 / s; root.lowHeight = 0 } } } }
+    // back: what was on the screen, when the page already there has to leave first.
+    function lowPut(item, height, back_) {
         if (!item || item.kind === "gap" || item.born || item.low || detaching) return
         page = ""; endEdit()
-        if (low) return lowEnd(() => lowPut(all.find(i => i.key === item.key), height))
-        const now = backItem()
+        const now = back_ ? all.find(i => i.key === back_) : backItem()
+        if (low) return lowEnd(() => lowPut(all.find(i => i.key === item.key), height, now ? now.key : ""))
         const behind = now && now.key !== item.key ? now : lastItem(item.key) || pages.find(i => i.key !== item.key)
         const seen = item.shown, was = windows.find(w => w.address === item.address)
-        lowShape = was && !Logic.bends(was) ? Math.max(.2, Math.min(2, was.size[1] / Math.max(1, was.size[0]))) : .75
+        lowShape = was && !Logic.bends(was) ? !was.floating ? .5625 : Math.max(.2, Math.min(2, was.size[1] / Math.max(1, was.size[0]))) : .75
         if (item.kind === "tab") lowTabs[item.id] = true
         ownWindow(item, a => {
             const fresh = a !== item.address
@@ -826,7 +835,7 @@ ShellRoot {
             if (!Logic.docked(windows.find(w => w.address === a))) dock(a)
             refresh(); lowPlace()
             const back = behind && all.find(i => i.key === behind.key)
-            if (back && (seen || fresh)) open(back)
+            if (back && (seen || fresh || back_)) open(back)
             else if (seen || fresh) { blank = true; dispatch(['hl.dsp.focus({workspace="emptynm"})']); refresh() }
         }, true)
     }
@@ -940,7 +949,7 @@ ShellRoot {
                 if (s.extension) Logic.setOwn(s.extension)
                 const small = online && s.popups || []
                 tabs = online ? s.tabs.concat(small.filter(lowMine)) : []; popups = small.filter(t => !lowMine(t))
-                refresh(); askSounds(); if (popups.length) welcome()
+                refresh(); lowLook(); askSounds(); if (popups.length) welcome()
             } catch(e) { online = false; tabs = []; refresh() }
             eventRequest.restart()
         })
@@ -1283,10 +1292,10 @@ ShellRoot {
     Key { name: "keys"; onPressed: root.show("keys") }
     Key { name: "undo"; onPressed: root.undoClose() }
     Key { name: "click"; onPressed: root.clicked() }
-    Key { name: "louder"; onPressed: { root.nudgeSound(1); root.slideOpen("sound", true) } }
-    Key { name: "quieter"; onPressed: { root.nudgeSound(-1); root.slideOpen("sound", true) } }
-    Key { name: "brighter"; onPressed: { root.nudgeLight(1); root.slideOpen("light", true) } }
-    Key { name: "darker"; onPressed: { root.nudgeLight(-1); root.slideOpen("light", true) } }
+    Key { name: "louder"; onPressed: { root.nudgeSound(1); soundGauge.flash() } }
+    Key { name: "quieter"; onPressed: { root.nudgeSound(-1); soundGauge.flash() } }
+    Key { name: "brighter"; onPressed: { root.nudgeLight(1); lightGauge.flash() } }
+    Key { name: "darker"; onPressed: { root.nudgeLight(-1); lightGauge.flash() } }
     Key { name: "float"; onPressed: root.toggleFloat() }
     Key { name: "floatpage"; onPressed: { const now = root.currentItem(); if (now) now.hover ? root.floatBack(now) : root.floatOut(now) } }
     Key { name: "floatmove"; onPressed: root.grabStart("", "move"); onReleased: root.grabEnd() }
@@ -1300,32 +1309,8 @@ ShellRoot {
 
     property int brightness: -1
     function setLight(v) { brightness = v; ask("light", {value: Math.round(v)}) }
-    // ---- Sound and light in the last line: "sound", "light" or nothing. The strip leaves when it is no longer used.
-    property string slide: ""
-    property bool slideTyping: false
-    property bool slideBrief: false
-    function slideOpen(what, brief) { if (!expanded) return; slideBrief = !!brief && (slide === "" || slideBrief); slide = what; slideEnd.interval = brief ? 1500 : 2500; slideEnd.restart() }
-    Timer { id: slideEnd; onTriggered: if (root.slideTyping || lightStrip.held || soundStrip.held || !root.slideBrief && footOver.hovered) restart(); else root.slide = "" }
-    // A click opens the strip and closes it, pressing and pulling to the left sets it in one movement, the wheel too.
-    component SlideTool: Tool {
-        id: button
-        property string what
-        property var strip
-        property bool pulled: false
-        signal other()
-        signal step(int by)
-        size: 16; on: root.slide === what; preventStealing: true
-        acceptedButtons: Qt.LeftButton | Qt.RightButton
-        onPressed: pulled = false
-        onPositionChanged: mouse => {
-            if (!(pressedButtons & Qt.LeftButton) || !pulled && mouse.x > -6) return
-            if (!pulled) { pulled = true; root.slideOpen(what) }
-            Qt.callLater(() => strip.slideTo(button.mapToItem(strip, mouse.x, 0).x))
-        }
-        onClicked: mouse => mouse.button === Qt.RightButton ? other() : pulled ? undefined : root.slide === what && !root.slideBrief ? root.slide = "" : root.slideOpen(what)
-        onWheel: wheel => { root.slideOpen(what, true); step(wheel.angleDelta.y > 0 ? 1 : -1) }
-    }
-    // Keys of the keyboard: the same steps as the strips, down to 1 %, then silence.
+    // ---- Sound and light ---------------------------------------------------------------
+    // Keys of the keyboard: the same steps as the wheel, down to 1 %, then silence.
     function nudgeLight(by) { if (brightness >= 0) setLight(Math.max(1, Math.min(100, Logic.stepped(brightness, by, 5)))) }
     function nudgeSound(by) {
         const a = sink && sink.audio
@@ -1510,7 +1495,7 @@ ShellRoot {
                     if (!active) return Qt.callLater(() => { if (root.paged && root.page === "" && !root.editing) root.endEdit() })
                     const p = point.pressPosition, f = catcher.Window.activeFocusItem, q = f ? f.mapFromItem(catcher, p.x, p.y) : null
                     if (root.editing && q && !(q.x >= 0 && q.y >= 0 && q.x < f.width && q.y < f.height) && (f.loose || root.page === "" && !root.choosing)) { if (root.page === "") root.paged = true; root.editing = false; keepFocus.forceActiveFocus() }
-                    if (root.page !== "" && p.y > foot.height && p.y < sheet.mapToItem(null, 0, 0).y) root.page = ""
+                    if (root.page !== "" && p.y > (levels.visible ? levels.y + levels.height : foot.height) && p.y < sheet.mapToItem(null, 0, 0).y) root.page = ""
                 }
             }
         }
@@ -1521,53 +1506,34 @@ ShellRoot {
             id: head
             width: parent.width - Px.gap
 
-            // Date, state and tools, always on one line: the date gives up its last words when room is short.
-            // Light and sound open their strip on the left of their button, over the rest of the line.
+            // First line: the time, then what goes on. One surface, only what is under the pointer is a block.
+            Item {
+            width: parent.width; height: foot.height
+            Rectangle { visible: root.expanded; anchors.fill: parent; color: "#1c1c21" }
             Cells {
                 id: foot
                 width: parent.width
-                readonly property bool open: root.slide !== ""
-                // A little larger than the rest; narrower when the bar is.
                 readonly property int cell: !root.expanded ? 28 : panel.width < 320 ? 30 : 36
                 readonly property int tall: root.expanded ? 36 : 22
                 down: !root.expanded
-                HoverHandler { id: footOver }
-                Level {
-                    id: lightStrip
-                    visible: root.slide === "light"
-                    // Night light.
-                    glyph: root.kelvin === 6500 ? "\uf186" : "\uf185"; onTapped: root.night(root.kelvin === 6500 ? 3000 : 6500)
-                    value: Math.max(1, root.brightness); onPicked: v => { root.setLight(v); slideEnd.restart() }
-                    onTyping: on => { root.slideTyping = on; root.typing(on); slideEnd.restart() }
-                }
-                Level {
-                    id: soundStrip
-                    readonly property var audio: root.sink ? root.sink.audio : null
-                    visible: root.slide === "sound"
-                    // The sound of each application.
-                    glyph: "\uf141"; onTapped: { root.slide = ""; root.show("sound") }
-                    off: !!audio && audio.muted; value: audio ? audio.volume * 100 : 0
-                    onPicked: v => { audio.muted = false; audio.volume = v / 100; slideEnd.restart() }
-                    onTyping: on => { root.slideTyping = on; root.typing(on); slideEnd.restart() }
-                }
                 MouseArea {
                     id: dateHit
-                    visible: !foot.open
                     property real share: 1
                     implicitHeight: foot.tall; hoverEnabled: true
                     onClicked: root.show("clock")
                     Rectangle { anchors.fill: parent; color: root.page === "clock" ? "#2b2b33" : dateHit.containsMouse ? "#212127" : "#1c1c21" }
                     FontMetrics { id: dateSize; font.pixelSize: 14 }
                     Text {
-                        anchors.fill: parent; leftPadding: root.expanded ? 8 : 0; horizontalAlignment: root.expanded ? Text.AlignLeft : Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight
-                        text: root.expanded ? Logic.shorter(root.clockText, dateHit.width - 10, t => dateSize.advanceWidth(t)) : Qt.formatDateTime(clock.date, "HH:mm"); textFormat: Text.PlainText
-                        color: dateHit.containsMouse || root.page === "clock" ? "#ffffff" : root.ink; font { pixelSize: root.expanded ? 14 : 10; features: ({tnum: 1}) }
+                        anchors.fill: parent; leftPadding: root.expanded ? 12 : 0; horizontalAlignment: root.expanded ? Text.AlignLeft : Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight
+                        // The time stands out from the rest.
+                        text: root.expanded ? Logic.timed(Logic.shorter(root.clockText, dateHit.width - 14, t => dateSize.advanceWidth(t)), dateHit.containsMouse || root.page === "clock" ? "#d4d4da" : "#8b8b94") : Qt.formatDateTime(clock.date, "HH:mm"); textFormat: Text.StyledText
+                        color: "#ffffff"; font { pixelSize: root.expanded ? 14 : 10; features: ({tnum: 1}) }
                     }
                 }
                 // One block of their own: what comes later stays at this place.
                 Cells {
                     property real own: root.tray.length * foot.cell + (root.tray.length - 1) * Px.gap
-                    visible: root.tray.length > 0 && !foot.open; share: 0; down: foot.down
+                    visible: root.tray.length > 0; share: 0; down: foot.down
                     Repeater {
                         model: ScriptModel { values: root.tray; objectProp: "key" }
                         delegate: MouseArea {
@@ -1584,7 +1550,7 @@ ShellRoot {
                 MouseArea {
                     id: chargeHit
                     readonly property color ink: root.page === "battery" || containsMouse || root.unplugged && root.charge <= 15 ? "#ffffff" : "#8b8b94"
-                    visible: root.hasBattery && !foot.open; hoverEnabled: true
+                    visible: root.hasBattery; hoverEnabled: true
                     implicitHeight: foot.tall; implicitWidth: Math.max(foot.cell, chargeRow.implicitWidth + 8)
                     onClicked: root.show("battery")
                     Rectangle { anchors.fill: parent; color: root.page === "battery" ? "#2b2b33" : chargeHit.containsMouse ? "#212127" : "#1c1c21" }
@@ -1608,36 +1574,61 @@ ShellRoot {
                         }
                     }
                 }
-                Tool { visible: root.personal && !foot.open; implicitWidth: foot.cell; size: root.expanded ? 15 : 12; glyph: root.quiet ? "\uf1f6" : "\uf0f3"; badge: root.notes.length || ""; on: root.page === "notes" || root.notes.length > 0; onClicked: root.show("notes") }
-                Tool { visible: root.expanded && root.personal && !foot.open; implicitWidth: foot.cell; size: root.expanded ? 15 : 12; glyph: "\uf0ea"; on: root.page === "clipboard"; onClicked: root.show("clipboard") }
-                SlideTool { implicitWidth: foot.cell; implicitHeight: foot.tall; what: "light"; strip: lightStrip; visible: root.expanded && root.personal && root.brightness >= 0; glyph: root.kelvin === 6500 ? "\uf185" : "\uf186"; onOther: root.night(root.kelvin === 6500 ? 3000 : 6500); onStep: by => root.nudgeLight(by) }
-                SlideTool { implicitWidth: foot.cell; implicitHeight: foot.tall; what: "sound"; strip: soundStrip; visible: root.expanded && root.personal && !!soundStrip.audio; glyph: !soundStrip.audio || soundStrip.audio.muted ? "\uf6a9" : soundStrip.audio.volume < .34 ? "\uf026" : soundStrip.audio.volume < .67 ? "\uf027" : "\uf028"; onOther: soundStrip.audio.muted = !soundStrip.audio.muted; onStep: by => root.nudgeSound(by) }
-                // Folded, there is no room for a strip: only the night light.
-                Tool { visible: !root.expanded || !root.personal || root.brightness < 0; implicitWidth: foot.cell; size: root.expanded ? 15 : 12; glyph: "\uf186"; on: root.kelvin !== 6500; onClicked: root.night(root.kelvin === 6500 ? 3000 : 6500) }
-                Tool { implicitWidth: foot.cell; size: root.expanded ? 15 : 12; glyph: "\uf1de"; on: root.page === "settings"; onClicked: root.show("settings") }
+                Tool { visible: root.personal; implicitWidth: foot.cell; size: root.expanded ? 14 : 12; idle: root.expanded ? "#8b8b94" : "#c4c4cc"; glyph: root.quiet ? "\uf1f6" : "\uf0f3"; badge: root.notes.length || ""; on: root.page === "notes" || root.notes.length > 0; onClicked: root.show("notes") }
+                Tool { visible: root.expanded && root.personal; implicitWidth: foot.cell; size: root.expanded ? 14 : 12; idle: root.expanded ? "#8b8b94" : "#c4c4cc"; glyph: "\uf0ea"; on: root.page === "clipboard"; onClicked: root.show("clipboard") }
+                // Folded, there is no room for a level: only the night light.
+                Tool { visible: !root.expanded || !root.personal || root.brightness < 0; implicitWidth: foot.cell; size: root.expanded ? 14 : 12; idle: root.expanded ? "#8b8b94" : "#c4c4cc"; glyph: "\uf186"; on: root.kelvin !== 6500; onClicked: root.night(root.kelvin === 6500 ? 3000 : 6500) }
+                Tool { implicitWidth: foot.cell; size: root.expanded ? 14 : 12; idle: root.expanded ? "#8b8b94" : "#c4c4cc"; glyph: "\uf1de"; on: root.page === "settings"; onClicked: root.show("settings") }
                 // Folding is in the settings; unfolding has to be here.
                 Tool { visible: !root.expanded; implicitWidth: foot.cell; size: root.expanded ? 15 : 12; glyph: "\uf101"; onClicked: root.toggle() }
             }
+            }
             Item { width: 1; height: Px.gap }
+            // Second line: light and sound, always in sight.
+            Cells {
+                id: levels
+                visible: root.expanded && root.personal && (root.brightness >= 0 || !!soundGauge.audio)
+                width: parent.width; height: implicitHeight
+                Gauge {
+                    id: lightGauge
+                    visible: root.brightness >= 0
+                    // Its sign is the night light.
+                    glyph: root.kelvin === 6500 ? "\uf185" : "\uf186"; onTapped: root.night(root.kelvin === 6500 ? 3000 : 6500); onOther: root.show("settings")
+                    value: Math.max(1, root.brightness); onPicked: v => root.setLight(v)
+                }
+                Gauge {
+                    id: soundGauge
+                    readonly property var audio: root.sink ? root.sink.audio : null
+                    visible: !!audio
+                    off: !!audio && audio.muted; glyph: off ? "\uf6a9" : value < 34 ? "\uf026" : value < 67 ? "\uf027" : "\uf028"
+                    onTapped: audio.muted = !audio.muted; onOther: root.show("sound")
+                    value: audio ? audio.volume * 100 : 0; onPicked: v => { audio.muted = false; audio.volume = v / 100 }
+                }
+            }
+            Item { visible: levels.visible; width: 1; height: Px.gap }
+            // Then what is done all the time: something new, this page, and where to go.
+            Item {
+            width: parent.width; height: !root.expanded ? cells.height : goTo.y + goTo.height
             // The most used actions, under it: five equal cells that never move. Something new, then this page.
             Grid {
                 id: cells
                 readonly property int count: root.personal ? 5 : 4
                 function edge(i) { return Math.round(i * (Math.floor(head.width * Px.dpr) + Px.gap * Px.dpr) / count) / Px.dpr }
                 function cell(i) { return root.expanded ? cells.edge(i + 1) - cells.edge(i) - Px.gap : head.width }
-                columns: root.expanded ? count : 1; spacing: Px.gap; bottomPadding: Px.gap
-                Tool { visible: root.personal; width: cells.cell(0); height: Px.at(40); size: 15; glyph: "\uf120"; onClicked: root.terminal([]) }
-                Tool { width: cells.cell(cells.count - 4); height: Px.at(40); size: 17; glyph: "\u002b"; onClicked: { if (!root.expanded) { root.expanded = true; root.foldBack = true } root.newPage() } }
-                Tool { width: cells.cell(cells.count - 3); height: Px.at(40); size: 15; glyph: root.loading ? "\uf00d" : "\uf2f9"; enabled: !!root.activeTab; onClicked: root.loading ? root.stopLoading() : root.reload() }
-                Tool { width: cells.cell(cells.count - 2); height: Px.at(40); size: 15; glyph: "\uf060"; enabled: !!root.activeTab; onClicked: root.send("go_back", root.here) }
-                Tool { width: cells.cell(cells.count - 1); height: Px.at(40); size: 15; glyph: "\uf061"; enabled: !!root.activeTab; onClicked: root.send("go_forward", root.here) }
-                Tool { visible: !root.expanded; width: cells.cell(0); height: Px.at(40); size: 15; glyph: "\uf002"; onClicked: root.edit(true) }
+                columns: root.expanded ? count : 1; spacing: Px.gap
+                Tool { visible: root.personal; width: cells.cell(0); height: Px.at(36); size: 15; glyph: "\uf120"; onClicked: root.terminal([]) }
+                Tool { width: cells.cell(cells.count - 4); height: Px.at(36); size: 17; glyph: "\u002b"; onClicked: { if (!root.expanded) { root.expanded = true; root.foldBack = true } root.newPage() } }
+                Tool { width: cells.cell(cells.count - 3); height: Px.at(36); size: 15; glyph: root.loading ? "\uf00d" : "\uf2f9"; enabled: !!root.activeTab; onClicked: root.loading ? root.stopLoading() : root.reload() }
+                Tool { width: cells.cell(cells.count - 2); height: Px.at(36); size: 15; glyph: "\uf060"; enabled: !!root.activeTab; onClicked: root.send("go_back", root.here) }
+                Tool { width: cells.cell(cells.count - 1); height: Px.at(36); size: 15; glyph: "\uf061"; enabled: !!root.activeTab; onClicked: root.send("go_forward", root.here) }
+                Tool { visible: !root.expanded; width: cells.cell(0); height: Px.at(36); size: 15; glyph: "\uf002"; onClicked: root.edit(true) }
             }
 
             // Address, and everything that can be opened. While editing, the full address unfolds.
             Item {
+                id: goTo
                 visible: root.expanded
-                width: parent.width; height: root.naming ? nameField.height : address.height
+                y: cells.height + Px.gap; width: parent.width; height: root.naming ? nameField.height : address.height
                 Field {
                     id: nameField
                     visible: !!root.naming; width: parent.width - (leaver.visible ? leaver.width : 0); height: Px.at(36)
@@ -1679,6 +1670,7 @@ ShellRoot {
                 // Always at the same place: one click leaves, whatever was being done.
                 Glyph { id: leaver; visible: root.editing && (address.focus || nameField.focus); anchors.right: parent.right; width: 40; height: parent.height; size: 14; glyph: "\uf00d"; idle: "#c4c4cc"; onClicked: root.endEdit(); Rectangle { anchors.fill: parent; z: -1; color: address.ground } }
             }
+            }
 
             // Spaces: only there once a second one exists. A row can be dropped on a name.
             Cells {
@@ -1708,14 +1700,9 @@ ShellRoot {
             anchors { left: parent.left; right: parent.right; rightMargin: Px.gap; top: head.bottom; bottom: parent.bottom }
 
             // Everything that is open
-            ListView {
-                id: list
-                visible: !root.choosing
-                anchors { left: parent.left; right: parent.right; top: parent.top; bottom: bottom.top }
-                clip: true
-                boundsBehavior: Flickable.StopAtBounds
-                model: ScriptModel { values: root.listed; objectProp: "key" }
-                delegate: MouseArea {
+            Component {
+                id: rowOf
+                MouseArea {
                     id: row
                     required property var modelData
                     required property int index
@@ -1844,18 +1831,32 @@ ShellRoot {
                         Glyph { visible: !row.modelData.locked && (!row.vacant || hover.hovered) && !(root.numbers && !root.pictured && row.modelData.place < 9); width: 32; height: parent.height; size: 13; idle: hover.hovered ? "#c4c4cc" : "#55555e"; glyph: "\uf00d"; onClicked: root.close(row.modelData) }
                     }
                 }
+            }
+            ListView {
+                id: list
+                visible: !root.choosing
+                anchors { left: parent.left; right: parent.right; top: parent.top; bottom: bottom.top }
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                model: ScriptModel { values: root.listed; objectProp: "key" }
+                delegate: rowOf
                 Text {
                     visible: root.expanded && !root.tabs.length
                     y: Math.max(list.contentHeight, 0) + 8; width: parent.width; padding: 8
                     wrapMode: Text.Wrap; font.pixelSize: 12; color: "#6b6b75"
                     text: root.online ? "Chrome is ready, with no window open." : root.windows.some(Logic.isChrome) ? "Connecting to Chrome…" : "Chrome is stopped. Open starts it again."
                 }
-                // Where the dragged row will land, and the row itself under the pointer.
-                Rectangle { visible: !!root.drag && root.mergeKey === "" && root.overSpace === "" && !root.dragOut && !root.overLow; width: parent.width; height: 2; color: root.accent; y: { const at = list.itemAtIndex(root.dropIndex), last = list.itemAtIndex(list.count - 1); return Math.min(parent.height - 2, Math.max(0, (at ? at.y : last ? last.y + last.height : 0) - list.contentY - 1)) } z: 5 }
-                Rectangle {
-                    visible: !!root.drag; z: 6; width: parent.width; height: root.rowHeight; y: root.dragY - height / 2; color: "#e62b2b33"
-                    Text { anchors.fill: parent; leftPadding: root.pictured ? 35 : 12; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; textFormat: Text.PlainText; text: !root.drag ? "" : root.dragOut ? "Float here" : root.drag.title; color: "#ffffff"; font.pixelSize: 12 }
-                }
+            }
+
+            // Where the dragged row will land, and the row itself under the pointer.
+            Rectangle {
+                visible: !!root.drag && root.mergeKey === "" && root.overSpace === "" && !root.dragOut && !root.overLow; z: 5
+                width: parent.width; height: 2; color: root.accent
+                y: { const at = list.itemAtIndex(root.dropIndex), last = list.itemAtIndex(list.count - 1); return Math.min(list.height - 2, Math.max(0, (at ? at.y : last ? last.y + last.height : 0) - list.contentY - 1)) }
+            }
+            Rectangle {
+                visible: !!root.drag; z: 6; width: parent.width; height: root.rowHeight; y: root.dragY - height / 2; color: "#e62b2b33"
+                Text { anchors.fill: parent; leftPadding: root.pictured ? 35 : 12; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; textFormat: Text.PlainText; text: !root.drag ? "" : root.dragOut ? "Float here" : root.drag.title; color: "#ffffff"; font.pixelSize: 12 }
             }
 
             // What can be opened. Enter takes the marked row, arrows move the mark.
@@ -2094,7 +2095,7 @@ ShellRoot {
                 height: root.lowTall
                 // Its upper edge makes it higher or lower. It lies just above the window, which keeps all its clicks.
                 Sash {
-                    vertical: false; y: -height; height: 6; width: parent.width
+                    vertical: false; y: -height; height: 6; width: parent.width; enabled: root.lowFill === 0
                     property real from: 0
                     property real tall: 0
                     onPressed: mouse => { from = mapToItem(null, 0, mouse.y).y; tall = root.lowTall }

@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 
 const PLACE: &str = "127.0.0.1:9999";
 const SETTINGS: [&str; 11] = ["pin_tab", "unpin", "rename_pin", "reorder_pin", "set_bar", "pin_icon", "count_app", "set_clock", "set_spaces", "save_workspace", "delete_workspace"];
-const ORDERS: [&str; 21] = ["activate_tab", "close_tab", "create_tab", "navigate_active", "go_back", "go_forward", "reload", "focus_or_open_pinned", "focus_browser", "new_pane", "split_tab", "merge_panes", "duplicate_tab", "mute_tab", "discard_tab", "undo_close", "open_pin", "pin_native", "move_tab", "sound", "tuck"];
-const NAMED: [&str; 10] = ["sound", "tuck", "activate_tab", "close_tab", "split_tab", "duplicate_tab", "mute_tab", "discard_tab", "pin_native", "move_tab"];
+const ORDERS: [&str; 22] = ["shape", "activate_tab", "close_tab", "create_tab", "navigate_active", "go_back", "go_forward", "reload", "focus_or_open_pinned", "focus_browser", "new_pane", "split_tab", "merge_panes", "duplicate_tab", "mute_tab", "discard_tab", "undo_close", "open_pin", "pin_native", "move_tab", "sound", "tuck"];
+const NAMED: [&str; 11] = ["shape", "sound", "tuck", "activate_tab", "close_tab", "split_tab", "duplicate_tab", "mute_tab", "discard_tab", "pin_native", "move_tab"];
 
 struct State {
     settings: Settings,

@@ -9,6 +9,7 @@
 //!   wifi NAME                     joins a network, the password on standard input
 //!   phone list | ring ID | pair ID | accept ID | unpair ID | page ID URL | file ID
 //!   battery FOLDER [LOW HIGH]     what the battery says; between which levels it charges
+//!   frame "X,Y WxH"             shape of what is shown there, without the black around it
 //!   stop PID                      ends a program and waits until it is gone
 //!   pack SOURCE FOLDER            the signed extension, for the installer
 mod ask;
@@ -16,6 +17,7 @@ mod battery;
 mod bridge;
 mod clip;
 mod files;
+mod frame;
 mod history;
 mod link;
 mod pack;
@@ -75,6 +77,7 @@ fn main() {
         "wifi" => Ok(wifi::run(w(1))),
         "phone" => Ok(phone::run(w(1), w(2), w(3))),
         "battery" => battery::run(Path::new(w(1)), w(2), w(3)),
+        "frame" => frame::run(w(1)),
         "stop" => start::stop(w(1)),
         "pack" => pack::run(Path::new(w(1)), Path::new(w(2))),
         _ => Err("vanta start EXTENSION_ID. The other words are at the top of src/main.rs.".into()),

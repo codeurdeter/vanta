@@ -77,6 +77,39 @@ function listenSound() {
   for(const e of ['volumechange','playing','pause','ended','seeked','ratechange','loadedmetadata']) document.addEventListener(e,()=>{clearTimeout(timer); timer=setTimeout(()=>{try {chrome.runtime.sendMessage({sound:true}).catch(()=>{});} catch {}},60);},true);
 }
 const sounds=new Map(), frames=new Map();
+// What takes the full screen of a page, and its shape (width for a height of 1): a video has its own, a game the one it
+// draws itself in. `loose` when a game already fills the page: its shape cannot be told from the one of the page.
+// Runs in every frame, and tells again when it changes.
+function filling() {
+  const tell=()=>{clearTimeout(globalThis.vantaShapeTimer); globalThis.vantaShapeTimer=setTimeout(()=>{try {chrome.runtime.sendMessage({shape:true}).catch(()=>{});} catch {}},80);};
+  if(!globalThis.vantaShape) {
+    globalThis.vantaShape=true; document.addEventListener('fullscreenchange',tell,true); addEventListener('resize',()=>{if(globalThis.vantaFull) tell();},true);
+    for(const e of ['resize','loadedmetadata']) document.addEventListener(e,()=>{if(globalThis.vantaFull) tell();},true);
+  }
+  const inside=n=>n?.shadowRoot || globalThis.chrome?.dom?.openOrClosedShadowRoot?.(n) || null;
+  let top=document.fullscreenElement;
+  for(let r=top && inside(top);r?.fullscreenElement;r=inside(top)) top=r.fullscreenElement;
+  const all=kind=>!top?[...document.querySelectorAll(kind)]:top.matches(kind)?[top]:[...top.querySelectorAll(kind),...(inside(top)?.querySelectorAll(kind)||[])];
+  const near=(a,b)=>Math.abs(a-b)<=3, box=m=>m.getBoundingClientRect(), area=m=>box(m).width*box(m).height;
+  const touches=m=>area(m)>0 && (box(m).width>=innerWidth-3 || box(m).height>=innerHeight-3);
+  const largest=list=>list.sort((a,b)=>area(b)-area(a))[0];
+  const video=largest(all('video').filter(m=>m.videoWidth>0 && touches(m))), game=video?null:largest(all('canvas').filter(touches));
+  const holds=!video && !game && !!top && (top.matches('iframe') || !!top.querySelector('iframe'));
+  globalThis.vantaFull=!!top || !!video || !!game;
+  if(video && !video.vantaShape) {video.vantaShape=true; video.addEventListener('resize',tell);}
+  const m=video||game;
+  return {full:!!top,holds,area:m?area(m):0,shape:video?video.videoWidth/video.videoHeight:game?box(game).width/box(game).height:0,loose:!!game && near(box(game).width,innerWidth) && near(box(game).height,innerHeight)};
+}
+const shapes=new Map();
+// The frame on full screen, or the one it holds.
+function filled(found) {
+  const some=found.filter(f=>f?.shape>0), own=some.filter(f=>f.full), best=(own.length?own:found.some(f=>f?.holds)?some:[]).sort((a,b)=>b.area-a.area)[0];
+  return best?{shape:Math.round(best.shape*10000)/10000,loose:best.loose}:null;
+}
+async function shape(id) {
+  if(!shapes.has(id)) shapes.set(id,null);
+  try {shapes.set(id,filled((await chrome.scripting.executeScript({target:{tabId:id,allFrames:true},func:filling})).map(r=>r.result)));} catch {shapes.set(id,null);}
+}
 // Without anything asked: looks for the player of this page, in all its frames, then only that frame is spoken to.
 async function sound(id, ask=null) {
   const target={tabId:id,...(ask && frames.has(id)?{frameIds:[frames.get(id)]}:{allFrames:true})};
@@ -96,7 +129,7 @@ async function state() {
   const small=(await chrome.windows.getAll({windowTypes:['popup'],populate:true})).filter(w=>!w.incognito);
   return Promise.all(wins.concat(small).flatMap(w=>(w.tabs||[]).map(async t=>({
     id:t.id,title:t.title,url:t.url,favIconUrl:await icon(t),active:t.active&&w.id===focusedId,paneActive:t.active,popup:w.type==='popup',
-    windowId:w.id,audible:t.audible,discarded:t.discarded,index:t.index,pinned:t.pinned,muted:!!t.mutedInfo?.muted,loading:t.status==='loading',...(sounds.get(t.id) && {sound:sounds.get(t.id)})
+    windowId:w.id,audible:t.audible,discarded:t.discarded,index:t.index,pinned:t.pinned,muted:!!t.mutedInfo?.muted,loading:t.status==='loading',...(sounds.get(t.id) && {sound:sounds.get(t.id)}),...(shapes.get(t.id) && {fill:shapes.get(t.id)})
   }))));
 }
 async function focus(id) {
@@ -114,6 +147,7 @@ async function execute(c) {
     const ask=Object.fromEntries(['volume','mute','play','time','step'].filter(k=>c[k]!==undefined && c[k]!==null).map(k=>[k,c[k]]));
     return sound(c.id,Object.keys(ask).length?ask:null);
   }
+  if(c.op==='shape') return shape(c.id);
   const wins=await browserWindows(), w=wins.find(w=>w.id===lastWindowId);
   const small=(await chrome.windows.getAll({windowTypes:['popup'],populate:true})).filter(w=>!w.incognito);
   const tabs=wins.concat(small).flatMap(w=>w.tabs||[]), selected=tabs.find(t=>t.id===c.id);
@@ -223,14 +257,14 @@ async function loop() {
   } finally {running=false;}
 }
 if(typeof module!=='undefined' && module.exports) {
-  module.exports={execute,state,playerSound};
+  module.exports={execute,state,playerSound,filled};
 } else {
   const schedule=()=>{clearTimeout(debounceTimer);debounceTimer=setTimeout(publish,20);};
   for(const event of ['onCreated','onRemoved','onActivated','onMoved','onAttached','onDetached','onReplaced']) chrome.tabs[event].addListener(schedule);
-  chrome.runtime.onMessage.addListener((m,sender)=>{if(sender.id===chrome.runtime.id && m.sound && sounds.has(sender.tab?.id)) sound(sender.tab.id).then(schedule);});
-  chrome.tabs.onUpdated.addListener((id,change)=>{if(sounds.has(id) && change.status==='complete') sound(id).then(schedule);if(['status','title','url','favIconUrl','audible','mutedInfo','discarded','pinned'].some(k=>k in change))schedule();});
+  chrome.runtime.onMessage.addListener((m,sender)=>{if(sender.id===chrome.runtime.id && m.sound && sounds.has(sender.tab?.id)) sound(sender.tab.id).then(schedule); if(sender.id===chrome.runtime.id && m.shape && shapes.has(sender.tab?.id)) shape(sender.tab.id).then(schedule);});
+  chrome.tabs.onUpdated.addListener((id,change)=>{if(sounds.has(id) && change.status==='complete') sound(id).then(schedule);if(shapes.has(id) && change.status==='complete') shape(id).then(schedule);if(['status','title','url','favIconUrl','audible','mutedInfo','discarded','pinned'].some(k=>k in change))schedule();});
   for(const event of ['onCreated','onRemoved','onFocusChanged']) chrome.windows[event].addListener(schedule);
-  chrome.tabs.onRemoved.addListener(id=>{sounds.delete(id);frames.delete(id);});
+  chrome.tabs.onRemoved.addListener(id=>{sounds.delete(id);frames.delete(id);shapes.delete(id);});
   chrome.windows.onBoundsChanged?.addListener(hideStrip);
   chrome.alarms.create('vanta',{periodInMinutes:0.5});
   chrome.alarms.onAlarm.addListener(loop); chrome.runtime.onStartup.addListener(loop); chrome.runtime.onInstalled.addListener(loop); loop();
