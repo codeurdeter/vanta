@@ -18,10 +18,14 @@ def icon(value):
 def clock(value):
     return isinstance(value,dict) and isinstance(value.get('format'),str) and 0<len(value['format'])<=80 and isinstance(value.get('names'),list) and len(value['names']) in (0,7) and all(isinstance(n,str) and 0<len(n)<=24 for n in value['names'])
 
+def spaces(value):
+    """Named groups of pages: none, or at least two with different identities."""
+    return isinstance(value,list) and len(value)!=1 and len(value)<=12 and all(isinstance(s,dict) and isinstance(s.get('id'),str) and re.fullmatch(r'[a-z0-9]{1,32}',s['id']) and isinstance(s.get('name'),str) and 0<len(s['name'])<=24 for s in value) and len({s['id'] for s in value})==len(value)
+
 class Settings:
     def __init__(self,path):
         self.path=pathlib.Path(path) if path else None
-        self.data={'pins':[], 'width':240, 'compact':False, 'workspaces':[], 'used':{}}
+        self.data={'pins':[], 'width':240, 'compact':False, 'workspaces':[], 'used':{}, 'spaces':[]}
         if self.path:
             try:
                 raw=json.loads(self.path.read_text(encoding='utf-8'))
@@ -31,6 +35,7 @@ class Settings:
                     if type(raw.get('width')) is int: self.data['width']=max(180,min(420,raw['width']))
                     self.data['compact']=raw.get('compact') is True
                     if clock(raw.get('clock')): self.data['clock']={k:raw['clock'][k] for k in ('format','names')}
+                    if spaces(raw.get('spaces')): self.data['spaces']=[{k:x[k] for k in ('id','name')} for x in raw['spaces']]
                     if isinstance(raw.get('used'),dict): self.data['used']={k:n for k,n in raw['used'].items() if app_id(k) and type(n) is int and n>0}
             except (OSError,ValueError): pass
 
@@ -82,6 +87,9 @@ class Settings:
         elif op=='set_clock':
             if not clock(body): raise ValueError('Invalid date format')
             self.data['clock']={k:body[k] for k in ('format','names')}
+        elif op=='set_spaces':
+            if not spaces(body.get('spaces')): raise ValueError('Invalid spaces')
+            self.data['spaces']=[{k:x[k] for k in ('id','name')} for x in body['spaces']]
         elif op=='save_workspace':
             name=body.get('name')
             if not isinstance(name,str) or not name.strip(): raise ValueError('Name required')

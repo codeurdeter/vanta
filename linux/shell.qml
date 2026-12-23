@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Window
 import QtQuick.Layouts
 import Quickshell
 import Quickshell.Hyprland
@@ -21,17 +22,17 @@ ShellRoot {
     property var windows: []
     property var chromeMap: ({})
     property var order: []
+    // Every open row, and those of the current space.
+    property var all: []
     property var items: []
+    // Rows really drawn: an empty place is only a number in memory, seen while it is on screen.
+    readonly property var listed: items.filter(i => i.kind !== "gap" || blank && i.key === gapAt)
+    // Pages floating above the others, shown apart.
+    property var floats: []
     property var status: ({})
     property var screens: []
     property string page: ""
     property string pendingPower: ""
-    // Bottom of the bar: levels and state always there, the rest in a drawer, the rare part under "Plus".
-    property bool drawer: false
-    property bool more: false
-    onDrawerChanged: { pendingPower = ""; if (!drawer) more = false; else { zoomList.running = true; if (personal) statusPoll.running = true } }
-    function toggleDrawer() { endEdit(); if (!expanded) { expanded = true; drawer = true } else drawer = !drawer }
-    property var pins: []
     property var workspaces: []
     property int barWidth: 240
     property int revision: -1
@@ -39,7 +40,8 @@ ShellRoot {
     property string query: ""
     property bool newTab: false
     property var menuItem: null
-    property var renamePin: null
+    // Set while a name is typed: {hint, done}
+    property var naming: null
     // Set while a page is being taken out of its Chrome window: {known, tabId, windowId, done}
     property var detaching: null
     // Set while a row is dragged.
@@ -48,12 +50,18 @@ ShellRoot {
     property int dropIndex: -1
     property string overKey: ""
     property string mergeKey: ""
-    readonly property int rowHeight: 28
+    // Pointer position once the row has left the bar: it will float there.
+    property var dragOut: null
+    // Rows are text only; pictures are for the folded bar, where there is no text. (true shows both)
+    property bool rowIcons: false
+    readonly property bool pictured: rowIcons || !expanded
+    // One line of background below each row tells where it ends.
+    readonly property int rowHeight: 32
     readonly property color ink: "#ededf0"
     readonly property color dim: "#8b8b94"
     readonly property color accent: "#ffffff"
     readonly property color raised: "#101014"
-    readonly property var focused: Logic.focusedClient(windows)
+    readonly property var focused: blank ? null : Logic.focusedClient(windows)
     readonly property var activeTab: focused ? tabs.find(t => t.paneActive && chromeMap[t.windowId] === focused.address) : undefined
     // "Ouvrir": the list replaces the open rows while something is being chosen.
     property bool listing: false
@@ -61,11 +69,39 @@ ShellRoot {
     property var used: ({})
     readonly property var usual: defaultApps()
     readonly property bool choosing: editing && page === "" && (query !== "" || listing)
-    readonly property var installed: choosing && !clipping ? Logic.byUse(DesktopEntries.applications.values.filter(e => !e.noDisplay && e.command.length && e.id !== "footclient" && e.id !== "foot-server")
+    readonly property var installed: choosing ? Logic.byUse(DesktopEntries.applications.values.filter(e => !e.noDisplay && e.command.length && e.id !== "footclient" && e.id !== "foot-server")
         .map(e => ({id: e.id, name: e.id === "foot" ? "Terminal" : e.name, generic: e.genericName, icon: appIcon(e), entry: e})), used, usual) : []
-    readonly property var choices: !choosing ? [] : clipping ? Logic.clipRows(query, clips) : Logic.choices(query, items, installed, actions)
-    onQueryChanged: { choice = 0; pendingPower = "" }
-    onChoosingChanged: choice = 0
+    readonly property var choices: !choosing ? [] : Logic.choices(query, all.filter(i => i.kind !== "gap"), installed, actions, query ? projects.concat(files.filter(f => !projects.some(p => p.path === f.path))) : [], {sites: past.sites, pages: past.pages, hints: proposals})
+    onQueryChanged: { choice = 0; pendingPower = ""; if (query.length < 2) { files = []; proposals = [] } else if (choosing) { fileWait.restart(); if (personal) proposeWait.restart() } }
+    // With the address of the page in the field, nothing is marked: Enter keeps that address.
+    onChoosingChanged: { choice = newTab ? 0 : -1; if (choosing) { projectList.running = true; if (personal) pastRead.running = true } else { files = []; proposals = [] } }
+
+    // Visited pages are read from Chrome's own file each time the list opens, and searched here.
+    property var past: ({sites: [], pages: []})
+    Process { id: pastRead; command: ["python3", Quickshell.shellDir + "/history.py"]; stdout: StdioCollector { onStreamFinished: { try { root.past = JSON.parse(text) } catch(e) {} } } }
+    // What is typed is sent to Google for its proposals, as Chrome does; not sums, addresses or file names.
+    property var proposals: []
+    readonly property string proposer: Quickshell.env("VANTA_SUGGEST_URL") || "https://suggestqueries.google.com/complete/search?client=chrome&q="
+    Timer {
+        id: proposeWait; interval: 70
+        onTriggered: {
+            const q = root.query
+            if (!root.choosing || q.length < 2 || q.length > 100 || /^[~\/]|:\/\//.test(q) || Logic.sum(q) !== null || !Logic.toUrl(q).startsWith("https://www.google.com/search?q=")) { root.proposals = []; return }
+            const x = new XMLHttpRequest()
+            x.open("GET", root.proposer + encodeURIComponent(q))
+            x.onreadystatechange = () => { if (x.readyState === XMLHttpRequest.DONE && root.choosing && root.query === q) root.proposals = x.status === 200 ? Logic.hints(x.responseText) : [] }
+            x.send()
+        }
+    }
+
+    // Projects are listed once when the list opens, files are looked up as the name is typed.
+    property var projects: []
+    property var files: []
+    readonly property string finder: Quickshell.shellDir + "/find.sh"
+    function lines(text) { return text.trim().split("\n").filter(Boolean).map(l => { try { return JSON.parse(l) } catch(e) { return null } }).filter(Boolean) }
+    Process { id: projectList; command: [root.finder, "projects"]; stdout: StdioCollector { onStreamFinished: root.projects = root.lines(text) } }
+    Process { id: fileList; property string words; command: [root.finder, "files", words]; stdout: StdioCollector { onStreamFinished: if (fileList.words === root.query) root.files = root.lines(text) } onExited: if (words !== root.query && root.query.length > 1 && root.choosing) fileWait.restart() }
+    Timer { id: fileWait; interval: 90; onTriggered: if (!fileList.running) { fileList.words = root.query; fileList.running = true } }
 
     function defaultApps() {
         try { const a = JSON.parse(Quickshell.env("VANTA_APPS_JSON") || "[]"); return Array.isArray(a) ? a : [] } catch(e) { return [] }
@@ -81,13 +117,28 @@ ShellRoot {
     function service(id) { return id === "google-chrome" ? online : id === "foot" ? terminalReady : null }
     function terminal(command) { run(terminalReady ? ["footclient"].concat(command) : ["foot"].concat(command)) }
     function launch(e) {
-        page = ""; endEdit()
         setting("count_app", {id: e.id})
-        if (e.id === "google-chrome") { const t = tabs.find(t => t.active), item = t && items.find(i => i.id === t.id); item ? open(item) : createTab("") }
-        else if (e.id === "foot") terminal([])
+        if (e.id === "google-chrome") return newPage()
+        page = ""; endEdit()
+        if (e.id === "foot") terminal([])
         else if (e.runInTerminal) terminal(e.command)
         else run(e.command)
     }
+    // A new page, with the keyboard still in the field to type its address.
+    function newPage() {
+        page = ""
+        if (!online) { endEdit(); return startChrome("") }
+        asked = {known: tabs.map(t => t.id), url: ""}; askedEnd.restart()
+        const alone = homeTab(), at = alone ? chromeMap[alone.windowId] : ""
+        createTab("")
+        if (!valid(at)) { typeNext = true; opening = asked.known; openingEnd.restart() }
+        else if (focused && focused.address === at) typeAddress()
+        else { blank = false; hypr.ask("eval hl.dispatch(" + focusCall(at) + ")", typeAddress); expect({kind: "window", address: at}) }
+    }
+    property bool typeNext: false
+    function typeAddress() { editing = true; address.forceActiveFocus(); listing = false; newTab = true; address.text = ""; query = ""; panel.holdKeyboard()
+    }
+    Timer { id: typeLater; interval: 60; onTriggered: root.typeAddress() }
     function valid(address) { return /^0x[0-9a-f]+$/i.test(address || "") }
     Hypr { id: hypr }
     function dispatch(calls) { hypr.ask("eval " + calls.map(c => "hl.dispatch(" + c + ")").join(" ")) }
@@ -98,19 +149,297 @@ ShellRoot {
     function refresh() {
         chromeMap = Logic.mapWindows(tabs, windows, chromeMap)
         if (drag) return
-        settlePins()
-        const next = Logic.buildItems(tabs, pins.map(p => pinLinks.map[p.id]), windows, chromeMap, order)
+        fillAsked()
+        const build = () => Logic.buildItems(tabs, windows, chromeMap, order)
+        let next = build()
         order = next.map(i => i.key)
-        items = next
+        // Rows that were there before a restart, or before a close that is being undone.
+        let back = null
+        if (waiting.length) {
+            const r = Logic.recall(waiting, next, known)
+            if (Object.keys(r.found).length) {
+                waiting = r.left
+                placed = Object.assign({}, placed, r.found)
+                if (starting) { const n = k => placed[k] ? placed[k].n : 1e6; order = order.map((k, i) => [k, i]).sort((a, b) => n(a[0]) - n(b[0]) || a[1] - b[1]).map(e => e[0]) }
+                else for (const k of Object.keys(r.found)) { order = Logic.moved(order, k, r.found[k].at); if (!r.found[k].pin) back = k }
+                next = build()
+            }
+        }
+        // What opens while an empty place is on screen takes that place.
+        const arrived = gapAt && !starting ? next.find(i => i.kind !== "gap" && !i.hover && known[i.key] === undefined) : null
+        if (arrived) { const g = gapAt; gapAt = ""; order = order.filter(k => k !== arrived.key).map(k => k === g ? arrived.key : k); next = build() }
+        // Pinned: an ordinary row that cannot be closed.
+        for (const i of next) i.locked = !!locked[i.key] || !!(placed[i.key] && placed[i.key].pin)
+        const homes = {}, seen = {}
+        for (const i of next) { homes[i.key] = home(placed[i.key] && known[i.key] === undefined ? placed[i.key].home : homeOf[i.key]); if (!starting || placed[i.key]) seen[i.key] = true }
+        if (!starting && online) for (const i of all) if (i.kind === "tab" && homes[i.key] === undefined) pageClosed(i)
+        if (blank) for (const i of next) i.active = i.shown = false
+        homeOf = homes; known = seen; all = next
+        const pins = {}; for (const i of next) if (i.locked) pins[i.key] = true
+        locked = pins
+        if (!starting) placed = {}
+        follow()
+        let mine = all.filter(i => !i.hover && (spaces.length < 2 || here(i)))
+        const spare = Logic.trailing(mine, gapAt)
+        if (spare.length) { order = order.filter(k => !spare.includes(k)); mine = mine.slice(0, -spare.length); all = all.filter(i => !spare.includes(i.key)) }
+        mine.forEach((i, n) => i.place = n)
+        items = mine
+        floats = all.filter(i => i.hover && (i.kept || spaces.length < 2 || here(i)))
         settleDetach()
+        if (starting && !waiting.length && startEnd.interval !== 50) { startEnd.interval = 50; startEnd.restart() }
+        note()
+        // A page asked for here is shown by the bar itself, whatever Chrome manages to focus.
+        const asked = opening ? all.find(i => i.kind === "tab" && !opening.includes(i.id)) : null
+        if (asked && valid(asked.address)) { opening = null; if (!asked.active) back = asked.key }
+        if (back) { const item = all.find(i => i.key === back); if (item) open(item) }
+        if (typeNext && !opening) { typeNext = false; typeLater.restart() }
+    }
+
+    // ---- Empty places -------------------------------------------------------------------
+    // Super+3 with fewer rows makes a third place; it goes away again if nothing is opened there.
+    property string gapAt: ""
+    property int gapCount: 0
+    function pad(index) { return Logic.padded(items.map(i => i.key), index, () => "gap" + Date.now().toString(36) + "-" + gapCount++) }
+    function goPlace(index) {
+        if (items[index]) return open(items[index])
+        const keys = pad(index)
+        order = keys.concat(order.filter(k => !keys.includes(k)))
+        openGap(keys[index])
+    }
+    function openGap(key) {
+        page = ""; endEdit()
+        gapAt = key
+        if (!blank) { blank = true; dispatch(['hl.dsp.focus({workspace="emptynm"})']) }
+        refresh(); edit(true)
+    }
+    function removeGap(key) {
+        order = order.filter(k => k !== key)
+        const back = gapAt === key ? items.find(i => i.key === recent.find(k => items.some(o => o.key === k))) : null
+        if (gapAt === key) gapAt = ""
+        back ? open(back) : refresh()
+    }
+
+    // ---- Spaces: named groups of rows ------------------------
+    property var spaces: []
+    property string space: ""
+    property var homeOf: ({})
+    property var recent: []
+    property string lastActive: ""
+    // An empty space is on screen.
+    property bool blank: false
+    property string overSpace: ""
+    onSpacesChanged: { if (!spaces.some(s => s.id === space)) space = spaces.length ? spaces[0].id : ""; refresh() }
+    // (their list arrives a moment after the rows)
+    function home(id) { return id && (!settingsLoaded || spaces.some(s => s.id === id)) ? id : space }
+    function here(i) { return homeOf[i.key] === space || i.view !== null && all.some(o => o.view === i.view && homeOf[o.key] === space) }
+    // The space on screen is the one of the active page. While changing, late news about the old page are ignored.
+    Timer { id: spaceHold; interval: 400; onTriggered: root.refresh() }
+    function follow() {
+        const now = all.find(i => i.active)
+        if (!now || starting || spaceHold.running || now.key === lastActive) return
+        const gone = lastActive !== "" && !all.some(i => i.key === lastActive)
+        lastActive = now.key
+        // The last page was closed and something of another space came up: stay here.
+        if (now.hover) { lastFloat = now.key; return }
+        const away = spaces.length > 1 && homeOf[now.key] !== space
+        if (away && gone && !blank) return Qt.callLater(goSpace, space, true)
+        recent = [now.key].concat(recent.filter(k => k !== now.key && homeOf[k] !== undefined))
+        if (!away) return
+        space = homeOf[now.key]
+    }
+    function goSpace(id, again) {
+        if (id === space && !again && !blank) return
+        gapAt = ""
+        page = ""; endEdit()
+        space = id; spaceHold.restart()
+        const mine = all.filter(i => !i.hover && i.kind !== "gap" && homeOf[i.key] === id), item = mine.find(i => i.key === recent.find(k => mine.some(m => m.key === k))) || mine[0]
+        if (item) { open(item); lastActive = item.key; return }
+        blank = true; dispatch(['hl.dsp.focus({workspace="emptynm"})'])
+        refresh()
+        if (!again) edit(true)
+    }
+    function nextSpace(by) { const n = spaces.length; if (n > 1) goSpace(spaces[(spaces.findIndex(s => s.id === space) + by + n) % n].id) }
+    function setSpaces(list) { spaces = list.length > 1 ? list : []; setting("set_spaces", {spaces: spaces}) }
+    function newSpace(item) {
+        askName("Name of the new space", "", name => {
+            const id = Date.now().toString(36), list = spaces.length ? spaces : [{id: "main", name: "Main"}]
+            if (list.length >= 12) return
+            setSpaces(list.concat([{id: id, name: name.slice(0, 24)}]))
+            item ? moveToSpace(item, id) : goSpace(id)
+        })
+    }
+    function renameSpace(s) { askName("Name of this space", s.name, name => setSpaces(spaces.map(o => o.id === s.id ? {id: s.id, name: name.slice(0, 24)} : o))) }
+    // Nothing is closed: the pages go to the space before it.
+    function removeSpace(s) {
+        const at = spaces.findIndex(o => o.id === s.id), rest = spaces.filter(o => o.id !== s.id), to = rest[Math.max(0, at - 1)].id, homes = {}
+        for (const k in homeOf) homes[k] = homeOf[k] === s.id ? to : homeOf[k]
+        homeOf = homes
+        if (space === s.id) space = to
+        setSpaces(rest)
+    }
+    // Pages shown together move together.
+    function moveToSpace(item, id) {
+        const homes = Object.assign({}, homeOf), group = item.view === null ? [item] : all.filter(i => i.view === item.view)
+        for (const i of group) homes[i.key] = id
+        homeOf = homes
+        if (group.some(i => i.active)) space = id
+        refresh()
+    }
+
+    // ---- Pinned pages -------------------------------------------------------------------
+    // The same rows as the others, without a cross: closing one only leaves it, and it is opened
+    // again if its page disappears.
+    property var locked: ({})
+    property var oldPins: []
+    function setPin(item, on) {
+        const l = Object.assign({}, locked)
+        if (on) l[item.key] = true; else delete l[item.key]
+        locked = l
+        // A new pin joins the others at the top.
+        if (on) { const keys = items.map(i => i.key).filter(k => k !== item.key), last = items.filter(i => i.locked && i.key !== item.key).length; keys.splice(last, 0, item.key); order = keys.concat(order.filter(k => !keys.includes(k))) }
+        refresh()
+    }
+    function leave() { const now = currentItem(), k = recent.find(k => now && k !== now.key && items.some(i => i.key === k)); if (k) open(items.find(i => i.key === k)) }
+    function bringBack(row) { waiting = waiting.concat([row]); undoEnd.restart(); send("create_tab", {url: row.url, quiet: true}) }
+    // Pins of the earlier versions become ordinary pinned rows, once.
+    Timer {
+        interval: 1500; repeat: true; running: root.online && !root.starting && root.oldPins.length > 0
+        onTriggered: {
+            const p = root.oldPins[0], host = u => (/^https?:\/\/([^\/?#]+)/i.exec(u || "") || [])[1]
+            const item = root.all.find(i => i.kind === "tab" && !i.locked && i.url === p.url) || root.all.find(i => i.kind === "tab" && !i.locked && host(i.url) === host(p.url))
+            if (item) root.setPin(item, true); else root.bringBack({kind: "tab", url: p.url, title: p.name, home: root.space, at: 0, pin: true})
+            root.oldPins = root.oldPins.slice(1); root.setting("unpin", {pinId: p.id})
+        }
+    }
+
+    // ---- Undo a close -------------------------------------------------------------------
+    property var closed: []
+    Timer { id: closedEnd; interval: 8000; onTriggered: root.closed = [] }
+    function pageClosed(i) {
+        const row = {kind: "tab", url: i.url, title: i.title, home: homeOf[i.key], at: Math.max(0, all.indexOf(i)), pin: i.locked}
+        if (i.locked) return Qt.callLater(bringBack, row)
+        if (!i.url || /^chrome:\/\/new/i.test(i.url)) return
+        closed = closed.concat([row]).slice(-10)
+        closedEnd.restart()
+    }
+    function undoClose() {
+        const c = closed[closed.length - 1]
+        closed = closed.slice(0, -1)
+        if (c) { waiting = waiting.concat([c]); undoEnd.restart() }
+        send("undo_close")
+    }
+    Timer { id: undoEnd; interval: 5000; onTriggered: if (!root.starting) root.waiting = [] }
+
+    // ---- Memory: rows, spaces and views come back after a restart --------------------------
+    // waiting: remembered rows not seen yet; placed: those found again; known: rows with a settled place.
+    property var waiting: []
+    property var placed: ({})
+    property var known: ({})
+    property bool starting: false
+    property bool closing: false
+    property var pairs: []
+    property var pairRatio
+    property var refloat: []
+    property string wanted: ""
+    readonly property string session: Quickshell.env("HYPRLAND_INSTANCE_SIGNATURE")
+    FileView { id: memory; path: (Quickshell.env("XDG_STATE_HOME") || Quickshell.env("HOME") + "/.local/state") + "/vanta/session.json"; blockLoading: true; atomicWrites: true; printErrors: false }
+    // Written two seconds after the last real change; titles, which may move all the time, do not count.
+    property string pending: ""
+    Timer { id: remember; interval: 2000; onTriggered: root.keep() }
+    function note() {
+        if (starting || closing || !settingsLoaded) return
+        const text = JSON.stringify({session: session, space: space, active: lastActive, rows: Logic.snapshot(all, homeOf, windows).concat(online ? [] : waiting)})
+        if (text !== pending) { pending = text; remember.restart() }
+    }
+    function saved() { try { const m = JSON.parse(memory.text()); return Array.isArray(m.rows) ? m : null } catch(e) { return null } }
+    function keep() { if (pending && !starting && !closing && pending !== memory.text()) memory.setText(pending) }
+    Component.onCompleted: {
+        const m = saved()
+        if (!m || !m.rows.length) return
+        space = m.space || ""; waiting = m.rows; starting = true
+        // Same session: the bar alone was restarted. New session: the applications are opened again.
+        if (m.session === session) { wanted = ""; startEnd.interval = 6000 }
+        else { wanted = m.active; startEnd.interval = 30000; m.session = session; memory.setText(JSON.stringify(m)); reopen.start() }
+        startEnd.start()
+    }
+    Timer {
+        id: reopen; interval: 1500
+        onTriggered: {
+            const done = {}
+            for (const r of root.waiting.filter(r => r.kind === "window")) {
+                if (/^foot(client)?$/.test(r.app)) { root.terminal([]); continue }
+                const e = DesktopEntries.heuristicLookup(r.app)
+                if (e && !done[e.id] && !Logic.isChrome({class: r.app})) { done[e.id] = true; root.run(e.command) }
+            }
+        }
+    }
+    // Chrome left: its rows wait for it, from the last calm state.
+    onOnlineChanged: {
+        if (!settingsLoaded) return
+        if (online) { if (starting) { startEnd.interval = 25000; startEnd.restart() } return }
+        const m = saved(), rows = m ? m.rows.filter(r => r.kind === "tab") : []
+        if (starting || closing || !rows.length) return
+        waiting = rows; wanted = ""; placed = {}; starting = true; startEnd.stop()
+    }
+    Timer {
+        id: startEnd
+        onTriggered: {
+            // Still without Chrome: keep its rows for later.
+            if (!root.online && root.waiting.some(r => r.kind === "tab") && interval !== 6000) { restart(); return }
+            root.pairs = Logic.joins(root.placed)
+            root.refloat = Object.keys(root.placed).filter(k => root.placed[k].hover).map(k => ({key: k, box: root.placed[k].hover, kept: !!root.placed[k].kept}))
+            const last = Object.keys(root.placed).find(k => root.placed[k].key === root.wanted)
+            root.wanted = last || ""
+            const lost = root.waiting.filter(r => r.pin && r.kind === "tab")
+            root.starting = false; root.waiting = []
+            root.refresh(); pairing.restart()
+            for (const r of lost) root.bringBack({kind: "tab", url: r.url, title: "", home: r.home, at: r.n, pin: true})
+        }
+    }
+    // Views are built one pair after the other, then the page that was active comes back.
+    Timer {
+        id: pairing; interval: 250
+        onTriggered: {
+            if (root.detaching) return restart()
+            if (root.pairRatio) root.dispatch(['hl.dsp.layout("mfact exact ' + root.pairRatio + '")'])
+            root.pairRatio = undefined
+            while (root.pairs.length) {
+                const p = root.pairs[0], a = root.all.find(i => i.key === p.left), b = root.all.find(i => i.key === p.right)
+                root.pairs = root.pairs.slice(1)
+                if (!a || !b || a.view !== null && a.view === b.view) continue
+                root.join(a, b); root.pairRatio = p.ratio; return restart()
+            }
+            while (root.refloat.length) {
+                const f = root.refloat[0], page = root.all.find(i => i.key === f.key)
+                root.refloat = root.refloat.slice(1)
+                if (page && !page.hover) { root.floatOut(page, null, f.box, f.kept); return restart() }
+            }
+            const item = root.all.find(i => i.key === root.wanted && !i.hover)
+            root.wanted = ""
+            if (item) root.open(item)
+        }
+    }
+
+    // ---- Names typed in the bar -----------------------------------------------------------
+    function askName(hint, text, done) {
+        if (!expanded) { expanded = true; foldBack = true }
+        page = ""; listing = false; query = ""
+        naming = {hint: hint, done: done}
+        editing = true
+        nameField.text = text; nameField.forceActiveFocus(); nameField.selectAll()
     }
     function open(item) {
-        page = ""; endEdit()
+        if (item.hover) return showFloat(item)
+        if (item.kind === "gap") return openGap(item.key)
+        page = ""; endEdit(); gapAt = ""
+        if (spaces.length > 1 && homeOf[item.key] && homeOf[item.key] !== space) { space = homeOf[item.key]; spaceHold.restart() }
+        blank = false
         // The compositor changes the view at once. Chrome is told only when its page changes, and
         // never asks for the focus: that request could arrive after a later choice.
         if (valid(item.address)) dispatch([focusCall(item.address)])
         if (item.kind === "tab" && !(item.paneActive && valid(item.address))) send("activate_tab", {id: item.id, quick: valid(item.address)})
         expect(item)
+        for (const f of floats) if (f.shown && !f.kept) putAway(f.address)
     }
     // Mark the row now; the real state follows a moment later.
     function expect(item) {
@@ -123,10 +452,15 @@ ShellRoot {
         refresh()
     }
     function close(item) {
+        if (item.kind === "gap") return removeGap(item.key)
+        if (item.locked) return item.active ? leave() : undefined
         if (item.kind === "tab" && online) send("close_tab", {id: item.id})
         else if (valid(item.address)) dispatch(['hl.dsp.window.close({window="address:' + item.address + '"})'])
     }
     function closeCurrent() {
+        const now = currentItem()
+        if (blank && gapAt) return removeGap(gapAt)
+        if (now && now.locked) return leave()
         if (activeTab && online) send("close_tab", {id: activeTab.id})
         else if (focused) dispatch(['hl.dsp.window.close({window="address:' + focused.address + '"})'])
     }
@@ -174,20 +508,24 @@ ShellRoot {
         refresh()
     }
     function currentItem() { return items.find(i => i.active) }
+    // The page on screen, or the one behind a floating page.
+    function backItem() { const now = currentItem(); return now && !now.hover ? now : items.find(i => i.shown) || items.find(i => i.key === recent.find(k => items.some(o => o.key === k))) }
     function beside(item) {
         if (item.view !== null) separate(item)
-        else join(currentItem(), item)
+        else join(backItem(), item)
     }
     function splitToggle() {
         const now = currentItem()
         if (!now) return
+        // A floating page settles beside the page behind it.
+        if (now.hover) return floatBack(now, true)
         if (now.view !== null) return items.filter(i => i.view === now.view && i.key !== now.key).forEach(separate)
         const last = windows.filter(w => w.address !== now.address && !w.floating).sort((a, b) => a.focusHistoryID - b.focusHistoryID)[0]
         // With everything in one Chrome window, take the next page of the list.
-        join(now, last ? items.find(i => i.address === last.address && (i.kind === "window" || i.paneActive)) : Logic.neighbour(rows, now.key, 1))
+        join(now, last && items.find(i => i.address === last.address && (i.kind === "window" || i.paneActive)) || Logic.neighbour(pages, now.key, 1))
     }
     function newPane() {
-        const now = currentItem()
+        const now = backItem()
         if (!now) return send("new_pane")
         ownWindow(now, a => {
             awaitWindow(null, null, b => {
@@ -199,37 +537,141 @@ ShellRoot {
     }
     Timer { id: detachTimeout; interval: 5000; onTriggered: root.detaching = null }
 
+    // ---- Floating pages ------------------------------------------------------------------
+    // One comes in front, and leaves (without closing) as soon as something behind it is chosen.
+    // Kept in front, it stays over every page. Put away, it waits in a hidden view.
+    property string lastFloat: ""
+    readonly property var room: { const s = screenOf; return {x: s.x + panel.width, y: s.y, w: s.width - panel.width, h: s.height} }
+    function win(address) { return 'window="address:' + address + '"' }
+    Timer { id: floatHold; interval: 600; onTriggered: root.settleFloats() }
+    function change(address, values) { windowsText = ""; windows = windows.map(w => w.address === address ? Object.assign({}, w, values) : w) }
+    // box and kept: as remembered from the last session, then it starts put away.
+    function floatOut(item, at, box, kept) {
+        if (!item || item.hover || detaching) return
+        // What will be behind: the page on screen, or the previous one when that page itself comes out.
+        const now = backItem(), rest = item.view !== null ? items.find(i => i.view === item.view && i.key !== item.key) : null
+        const behind = now && now.key !== item.key ? now : rest || items.find(i => i.key === recent.find(k => k !== item.key && items.some(o => o.key === k))) || items.find(i => i.key !== item.key && i.kind !== "gap")
+        ownWindow(item, a => {
+            const b = Logic.floatBox(room, at, box), back = behind && all.find(i => i.key === behind.key), w = back && windows.find(c => c.address === back.address)
+            floatHold.restart(); lastFloat = item.key
+            const calls = ['hl.dsp.window.tag({tag="+hover",' + win(a) + '})', 'hl.dsp.window.float({action="enable",' + win(a) + '})', 'hl.dsp.window.resize({x=' + b.w + ',y=' + b.h + ',' + win(a) + '})', 'hl.dsp.window.move({x=' + b.x + ',y=' + b.y + ',' + win(a) + '})']
+            if (box && !kept) calls.push(moveCall(a, '"special:hover"', false))
+            else if (w) { calls.push(moveCall(a, w.workspace.id, true), focusCall(a)); if (back.kind === "tab" && !back.paneActive) send("activate_tab", {id: back.id, quick: true}) }
+            if (kept) calls.push('hl.dsp.window.pin({action="enable",' + win(a) + '})')
+            dispatch(calls)
+            change(a, {tags: ["hover"], floating: true, pinned: !!kept, at: [b.x, b.y], size: [b.w, b.h], workspace: box && !kept ? {id: -98, name: "special:hover"} : w ? w.workspace : (windows.find(c => c.address === a) || {}).workspace})
+            refresh()
+        })
+    }
+    // Back in the list as a page of its own, or beside the page behind it.
+    function floatBack(item, beside) {
+        if (!valid(item.address)) return
+        const back = beside ? backItem() : null, w = back && windows.find(c => c.address === back.address)
+        floatHold.restart()
+        dispatch(['hl.dsp.window.pin({action="disable",' + win(item.address) + '})', moveCall(item.address, w ? w.workspace.id : '"emptynm"', true), 'hl.dsp.window.float({action="disable",' + win(item.address) + '})', 'hl.dsp.window.tag({tag="-hover",' + win(item.address) + '})', focusCall(item.address)])
+        change(item.address, {tags: [], floating: false, pinned: false})
+    }
+    function showFloat(item) {
+        if (!valid(item.address)) return
+        page = ""; endEdit()
+        const back = blank ? null : backItem(), w = back && windows.find(c => c.address === back.address)
+        floatHold.restart(); lastFloat = item.key
+        dispatch((item.kept ? [] : [moveCall(item.address, w ? w.workspace.id : '"emptynm"', true)]).concat([focusCall(item.address), 'hl.dsp.window.bring_to_top()']))
+        if (item.kind === "tab" && !item.paneActive) send("activate_tab", {id: item.id, quick: true})
+        // The one that was in front makes room.
+        for (const f of floats) if (f.shown && !f.kept && f.address !== item.address) hideFloat(f)
+    }
+    function hideFloat(item) {
+        if (!valid(item.address)) return
+        dispatch((item.kept ? ['hl.dsp.window.pin({action="disable",' + win(item.address) + '})'] : []).concat([moveCall(item.address, '"special:hover"', false)]))
+    }
+    function keepFloat(item) {
+        if (!item || !item.hover) return
+        if (!item.shown) showFloat(item)
+        dispatch(['hl.dsp.window.pin({action="' + (item.kept ? "disable" : "enable") + '",' + win(item.address) + '})'])
+        change(item.address, {pinned: !item.kept}); refresh()
+    }
+    function toggleFloat() {
+        const front = floats.find(i => i.active) || floats.find(i => i.shown && !i.kept)
+        if (front) return hideFloat(front)
+        const last = floats.find(i => i.key === lastFloat) || floats[0]
+        last ? showFloat(last) : floatOut(currentItem())
+    }
+    // Left in front unless something behind is really clicked, or another page is chosen in the bar:
+    // the focus alone may move with the pointer.
+    function settleFloats() {
+        const w = focused
+        if (!w || floatHold.running || grab || w.floating) return
+        for (const c of windows) if (Logic.hovering(c) && !c.pinned && c.workspace.id !== w.workspace.id && !/^special/.test(c.workspace.name)) putAway(c.address)
+    }
+    function putAway(address) { dispatch([moveCall(address, '"special:hover"', false)]) }
+    function clicked() {
+        if (menu.visible && !menuOver.hovered) menu.visible = false
+        const front = windows.filter(c => Logic.hovering(c) && !c.pinned && !/^special/.test(c.workspace.name))
+        if (front.length && !grab) pointer((x, y) => {
+            if (x < room.x || windows.some(c => c.floating && !/^special/.test(c.workspace.name) && Logic.within(c, x, y, 10))) return
+            front.forEach(c => putAway(c.address))
+        })
+    }
+    // Moving and resizing: the pointer is read from the compositor, so that the page follows it exactly.
+    property var grab: null
+    property bool grabAsked: false
+    function pointer(done) { hypr.ask("cursorpos", text => { const p = text.split(",").map(Number); if (p.length === 2 && !isNaN(p[0] + p[1])) done(p[0], p[1]) }) }
+    function grabStart(address, mode) {
+        pointer((x, y) => {
+            const under = windows.filter(c => Logic.hovering(c) && !/^special/.test(c.workspace.name) && x >= c.at[0] && y >= c.at[1] && x < c.at[0] + c.size[0] && y < c.at[1] + c.size[1]).sort((a, b) => a.focusHistoryID - b.focusHistoryID)[0]
+            const w = address ? windows.find(c => c.address === address) : under
+            if (w) { grab = {address: w.address, mode: mode, px: x, py: y, x: w.at[0], y: w.at[1], w: w.size[0], h: w.size[1], now: {x: w.at[0], y: w.at[1], w: w.size[0], h: w.size[1]}}; if (!w.focusHistoryID !== true) dispatch([focusCall(w.address)]) }
+        })
+    }
+    function grabStep(x, y) {
+        const g = grab, dx = x - g.px, dy = y - g.py
+        const b = g.mode === "move" ? Logic.keepInside(room, g.x + dx, g.y + dy, g.w, g.h) : Logic.stretched(room, g, g.mode, dx, dy)
+        if (b.x === g.now.x && b.y === g.now.y && b.w === g.now.w && b.h === g.now.h) return
+        dispatch((b.w !== g.now.w || b.h !== g.now.h ? ['hl.dsp.window.resize({x=' + b.w + ',y=' + b.h + ',' + win(g.address) + '})'] : []).concat(['hl.dsp.window.move({x=' + b.x + ',y=' + b.y + ',' + win(g.address) + '})']))
+        grab = Object.assign({}, g, {now: b})
+    }
+    function grabEnd() { const g = grab; grab = null; if (g) { change(g.address, {at: [g.now.x, g.now.y], size: [g.now.w, g.now.h]}); refresh(); settled.restart() } }
+    Timer { interval: 8; repeat: true; running: !!root.grab; onTriggered: if (!root.grabAsked) { root.grabAsked = true; root.pointer((x, y) => { root.grabAsked = false; if (root.grab) root.grabStep(x, y) }) } }
+
     // ---- Dragging rows -----------------------------------------------------------------
-    function dragMove(y) {
-        dragY = y
-        const at = (y + list.contentY) / rowHeight, i = Math.floor(at), over = items[i]
+    function orderAt(index) { const at = listed[index], end = listed[listed.length - 1]; return at ? order.indexOf(at.key) : end ? order.indexOf(end.key) + 1 : order.length }
+    function dragMove(y, over_) {
+        dragY = y; overSpace = over_ || ""
+        if (dragOut) { hold.stop(); overKey = ""; mergeKey = ""; edgeScroll.stop(); return }
+        const at = (y + list.contentY) / rowHeight, i = Math.floor(at), over = listed[i]
         const inside = over && over.key !== drag.key && at - i > .2 && at - i < .8 ? over.key : ""
-        if (inside !== overKey) { overKey = inside; mergeKey = ""; inside ? hold.restart() : hold.stop() }
-        dropIndex = Math.max(0, Math.min(items.length, Math.round(at)))
+        const vacant = inside && over.kind === "gap"
+        if (vacant) { hold.stop(); overKey = ""; mergeKey = inside }
+        else if (inside !== overKey || mergeKey !== inside && !hold.running) { overKey = inside; mergeKey = ""; inside ? hold.restart() : hold.stop() }
+        dropIndex = Math.max(0, Math.min(listed.length, Math.round(at)))
         edgeScroll.running = (y < 20 && list.contentY > 0) || (y > list.height - 20 && list.contentY < list.contentHeight - list.height)
     }
     function dragEnd() {
-        const item = drag, target = items.find(i => i.key === mergeKey), index = dropIndex, rows = items
+        const item = drag, target = items.find(i => i.key === mergeKey), index = dropIndex, rows = listed, to = overSpace, out = dragOut
         cancelDrag()
+        if (out) { refresh(); return floatOut(items.find(i => i.key === item.key), out) }
+        if (to) return to === space ? refresh() : moveToSpace(item, to)
+        if (target && target.kind === "gap") { refresh(); return placeAt(target.place, item) }
         if (target) {
             // Already together: nothing to merge.
             if (item.view === null || item.view !== target.view) join(target, item)
             return refresh()
         }
-        order = Logic.moved(order, item.key, index)
+        order = Logic.moved(order, item.key, orderAt(index))
         // Leaving a side-by-side block by dropping outside of it.
         if (item.view !== null) {
             const block = rows.map((r, i) => r.view === item.view ? i : -1).filter(i => i >= 0)
             if (index < block[0] || index > block[block.length - 1] + 1) separate(item)
         }
-        if (item.kind === "tab") setting("move_tab", {id: item.id, index: Logic.tabIndex(rows, order, item)})
+        if (item.kind === "tab") setting("move_tab", {id: item.id, index: Logic.tabIndex(all, order, item)})
         refresh()
     }
-    function cancelDrag() { drag = null; overKey = ""; mergeKey = ""; dropIndex = -1; hold.stop(); edgeScroll.stop() }
+    function cancelDrag() { drag = null; dragOut = null; overSpace = ""; overKey = ""; mergeKey = ""; dropIndex = -1; hold.stop(); edgeScroll.stop() }
     Timer { id: hold; interval: 500; onTriggered: root.mergeKey = root.overKey }
     Timer {
         id: edgeScroll; interval: 16; repeat: true
-        onTriggered: { list.contentY = Math.max(0, Math.min(list.contentHeight - list.height, list.contentY + (root.dragY < 20 ? -6 : 6))); root.dragMove(root.dragY) }
+        onTriggered: { list.contentY = Math.max(0, Math.min(list.contentHeight - list.height, list.contentY + (root.dragY < 20 ? -6 : 6))); root.dragMove(root.dragY, root.overSpace) }
     }
 
     // ---- Bridge ------------------------------------------------------------------------
@@ -252,11 +694,12 @@ ShellRoot {
                 online = s.online
                 revision = s.revision
                 if (s.settings) {
-                    if (JSON.stringify(pins) !== JSON.stringify(s.settings.pins || [])) pins = s.settings.pins || []
+                    oldPins = s.settings.pins || []
                     if (JSON.stringify(workspaces) !== JSON.stringify(s.settings.workspaces || [])) workspaces = s.settings.workspaces || []
                     if (!sizing) barWidth = s.settings.width || 240
                     used = s.settings.used || {}
-                    if (s.settings.clock) { clockFormat = s.settings.clock.format; if (JSON.stringify(dayNames) !== JSON.stringify(s.settings.clock.names)) dayNames = s.settings.clock.names }
+                    if (JSON.stringify(spaces) !== JSON.stringify(s.settings.spaces || [])) spaces = s.settings.spaces || []
+                    if (s.settings.clock) clockFormat = s.settings.clock.format
                     if (!settingsLoaded) { expanded = !s.settings.compact; settingsLoaded = true }
                 }
                 tabs = online ? s.tabs : []
@@ -275,151 +718,163 @@ ShellRoot {
         if (chrome && !url) dispatch([focusCall(chrome.address)])
         else run([Quickshell.env("VANTA_CHROME_BIN") || "google-chrome-stable"].concat(url ? [url] : []))
     }
+    property var opening: null
+    Timer { id: openingEnd; interval: 5000; onTriggered: root.opening = null }
     // New pages go to a full view, never into a page that is shown side by side.
+    // A page alone in its view: new pages open in its window, so that nothing shown together is disturbed.
+    function homeTab() { return tabs.find(t => t.paneActive && all.some(i => i.id === t.id && i.view === null && !i.hover)) }
     function createTab(url) {
-        const alone = tabs.find(t => t.paneActive && items.some(i => i.id === t.id && i.view === null))
+        const alone = homeTab()
         if (online && tabs.length && !alone) send("new_pane", url ? {url: url} : {})
-        else send("create_tab", Object.assign(alone ? {windowId: activeTab && items.some(i => i.id === activeTab.id && i.view === null) ? activeTab.windowId : alone.windowId} : {}, url ? {url: url} : {}))
+        else send("create_tab", Object.assign(alone ? {windowId: activeTab && all.some(i => i.id === activeTab.id && i.view === null && !i.hover) ? activeTab.windowId : alone.windowId} : {}, url ? {url: url} : {}))
     }
     function favicon(u) {
         // Only accept embedded raster icons; no external image requests by the shell.
         return /^data:image\/(png|jpeg|webp|gif|x-icon|vnd.microsoft.icon);base64,/i.test(u || "") ? u : ""
     }
-    // A pin follows its own tab, wherever that tab goes; the links survive a reload of the bar.
-    // (as text: objects do not survive it)
-    PersistentProperties { id: pinStore; reloadableId: "pins"; property string saved: "{}" }
-    QtObject {
-        id: pinLinks
-        property var map: ({})
-        property var known: []
-        function keep() { pinStore.saved = JSON.stringify({map: map, known: known}) }
-        function restore() { try { const s = JSON.parse(pinStore.saved); map = s.map || {}; known = s.known || [] } catch(e) {} }
-    }
-    Connections { target: pinStore; function onLoaded() { pinLinks.restore() } }
-    property var pinWish: null
-    Timer { id: pinWait; interval: 10000; onTriggered: root.pinWish = null }
-    Timer { id: pinStart; interval: 10000 }
-    function settlePins() {
-        if (!online || !tabs.length) return
-        const ids = tabs.map(t => t.id)
-        // Only new ids: Chrome was restarted. Its pages come back within a few seconds.
-        if (!ids.some(id => pinLinks.known.includes(id))) { pinLinks.map = {}; pinStart.restart() }
-        const wish = pinWish && pinWish.pin && !pinWish.tab ? {pin: pinWish.pin, tab: ids.find(id => !pinWish.known.includes(id))} : pinWish
-        const next = Logic.linkPins(pins, tabs, pinLinks.map, pinStart.running, wish)
-        if (wish && wish.tab && Object.keys(next).some(k => next[k] === wish.tab)) pinWish = null
-        const changed = JSON.stringify(next) !== JSON.stringify(pinLinks.map)
-        if (changed) pinLinks.map = next
-        if (changed || JSON.stringify(ids) !== JSON.stringify(pinLinks.known)) { pinLinks.known = ids; pinLinks.keep() }
-        // The icon is kept with the pin, to show it while the page is closed.
-        for (const p of pins) { const t = !p.icon && tabs.find(t => t.id === next[p.id]); if (t && favicon(t.favIconUrl)) setting("pin_icon", {pinId: p.id, icon: t.favIconUrl}) }
-    }
-    function pinTab(pin) { return tabs.find(t => t.id === pinLinks.map[pin.id]) }
-    function openPin(pin) {
-        const t = pinTab(pin), item = t && items.find(i => i.id === t.id)
-        if (item) return open(item)
-        // Already on its way: a second click must not open it twice.
-        if (pinWish && pinWish.pin === pin.id) return
-        pinWish = {pin: pin.id, known: tabs.map(t => t.id)}; pinWait.restart()
-        createTab(pin.url)
-    }
-    function pinHome(pin) { const t = pinTab(pin); if (!t) return openPin(pin); send("activate_tab", {id: t.id}); send("navigate_active", {url: pin.url}) }
-
     // ---- Address field -----------------------------------------------------------------
     // Opening from the folded bar unfolds it only for the time of the choice.
     property bool foldBack: false
     function edit(fresh) {
         if (!expanded) { expanded = true; foldBack = true }
-        page = ""; clipping = false; newTab = fresh || !activeTab; listing = newTab; query = ""
+        page = ""; naming = null; newTab = fresh || !activeTab; listing = true; query = ""; asked = null
         address.text = newTab ? "" : activeTab.url
         editing = true
         address.forceActiveFocus(); address.select(address.length, 0)
     }
     property bool clickedAway: false
     function endEdit() {
-        const typing = editing
-        editing = false; listing = false; clipping = false; query = ""
+        const typing = editing || paged
+        editing = false; listing = false; query = ""; naming = null
+        // A panel stays open, and keeps the keyboard.
+        if (page !== "") return keepFocus.forceActiveFocus()
+        paged = false
         if (foldBack) { foldBack = false; expanded = false }
         // Otherwise the field would start editing again when the bar next gets the keyboard.
         keepFocus.forceActiveFocus()
         // Give the keyboard back to the window that had it, unless another one just took it.
         if (typing && !clickedAway && focused) dispatch([focusCall(focused.address)])
     }
+    // ---- Panels: one at a time, rising from the bottom of the bar -------------------------
+    // Left by their cross, Escape, their icon again, or a click anywhere else.
+    property bool paged: false
+    property string cameFrom: ""
+    function show(name) {
+        if (page === name) return leavePage()
+        const fold = !expanded || foldBack
+        cameFrom = page === "settings" ? page : ""
+        expanded = true; page = name; endEdit(); foldBack = fold
+    }
+    function leavePage() { page = ""; endEdit() }
+    // Something else was chosen: the keyboard already is where it belongs.
+    function dropPage() { clickedAway = true; leavePage(); clickedAway = false }
+    function typing(on) { if (on) editing = true; else if (editing) page === "" ? endEdit() : (editing = false, keepFocus.forceActiveFocus()) }
+    readonly property string focusedAt: focused ? focused.address : ""
+    onFocusedAtChanged: if (page !== "") dropPage()
+    onPageChanged: {
+        pendingPower = ""
+        if (page !== "") paged = true
+        if (page === "settings") { zoomList.running = true; if (personal) { statusPoll.running = true; keyRead.running = true } }
+        if (page === "keys") hypr.ask("j/binds", text => { try { shortcuts = Logic.shortcuts(JSON.parse(text)) } catch(e) {} })
+    }
+    // The tab asked for by "+": an address typed faster than Chrome answers waits for it.
+    property var asked: null
+    Timer { id: askedEnd; interval: 4000; onTriggered: { const a = root.asked; root.asked = null; if (a && a.url) root.createTab(a.url) } }
+    function fillAsked() {
+        const t = asked && asked.url && tabs.find(t => !asked.known.includes(t.id))
+        if (!t) return
+        const url = asked.url
+        asked = null; askedEnd.stop()
+        send("activate_tab", {id: t.id}); send("navigate_active", {url: url})
+    }
     function goTo(url) {
         const fresh = newTab
-        endEdit()
+        clickedAway = true; endEdit(); clickedAway = false
+        if (fresh && asked) { asked = {known: asked.known, url: url}; askedEnd.restart(); return fillAsked() }
         // An empty new tab is used rather than opening a second one.
-        if (fresh && !(activeTab && /^chrome:\/\/new/i.test(activeTab.url))) createTab(url); else send("navigate_active", {url: url})
+        if (fresh && !(activeTab && /^chrome:\/\/new/i.test(activeTab.url))) { if (online) { opening = tabs.map(t => t.id); openingEnd.restart() } createTab(url) } else send("navigate_active", {url: url})
     }
     function choose(row) {
         if (row.kind === "app") launch(row.app.entry)
-        else if (row.kind === "clip") clipPaste(row.clip)
-        else if (row.kind === "clear") { clips = []; endEdit(); run([clipTool, "clear"]) }
-        else if (row.kind === "open") open(row.item)
+        else if (row.kind === "open") {
+            const empty = newTab && activeTab && activeTab.id !== row.item.id && /^chrome:\/\/new/i.test(activeTab.url) ? activeTab.id : 0
+            open(row.item)
+            if (empty) send("close_tab", {id: empty})
+        }
         else if (row.kind === "web") goTo(row.url)
         // Turning off asks once more and stays in the list meanwhile.
         else if (row.kind === "action") { if (!row.action.power) { endEdit(); act(row.action) } else if (pendingPower !== row.action.id) pendingPower = row.action.id; else { endEdit(); turnOff(row.action.id) } }
-        // A new page, with the keyboard still in the field to type its address.
-        else { createTab(""); listing = false; panel.holdKeyboard() }
+        else if (row.kind === "file") { endEdit(); run([finder, "open", row.file.path, row.file.project ? "project" : "file"]) }
+        else if (row.kind === "sum") { endEdit(); run(["wl-copy", "--", row.value]) }
+        else newPage()
     }
-    function submit() { if (clipping && !choices[choice]) return endEdit(); choosing && choices[choice] ? choose(choices[choice]) : goTo(Logic.toUrl(address.text)) }
+    function submit() { choosing && choices[choice] ? choose(choices[choice]) : goTo(Logic.toUrl(address.text)) }
 
-    // Every command of the bar once: shown as a tile (short) or a line, and found by name in "Ouvrir".
+    // Every command of the bar once: all are found by name in the field, the usual ones are tiles of the settings.
     readonly property var actions: [
         // French words are kept as search aliases.
-        {id: "wifi", tile: "Wi-Fi", text: "Wi-Fi", words: "network internet reseau connexion", glyph: "\uf1eb", on: !!status.network, tip: status.network || "Not connected", run: () => terminal(["-T", "Wi-Fi", "nmtui"])},
-        {id: "bluetooth", tile: "Bluetooth", text: "Bluetooth", words: "headphones device casque", glyph: "\uf025", run: () => run(["blueman-manager"])},
-        {id: "tailscale", tile: "Tailscale", text: "Tailscale", words: "vpn", glyph: "\uf6ff", on: !!status.ip, tip: status.ip ? "Turn off" : "Turn on", run: () => run(["tailscale", status.ip ? "down" : "up"])},
-        {id: "drive", tile: "Drive", text: "Google Drive", words: "files cloud fichiers", glyph: "\uf0c2", on: !!status.drive, tip: status.drive ? "Connected · restart" : "Disconnected · restart", run: () => run(["systemctl", "--user", "restart", "rclone-drive.service"])},
-        {id: "area", tile: "Area", text: "Capture an area", words: "screenshot zone", glyph: "\uf125", run: () => run(["vanta-shot", "area"])},
-        {id: "screen", tile: "Screen", text: "Capture the screen", words: "screenshot ecran", glyph: "\uf030", run: () => run(["vanta-shot", "full"])},
-        {id: "video", tile: recorder.running ? "Stop" : "Record", text: recorder.running ? "Stop recording" : "Record the screen", words: "video film", glyph: recorder.running ? "\uf04d" : "\uf03d", on: recorder.running, run: () => { recorder.running ? recorder.signal(2) : recorder.running = true }},
-        {id: "keys", tile: "Keys", text: "Keyboard shortcuts", words: "help raccourcis touches", glyph: "\uf11c", on: page === "keys", run: () => show("keys")},
-        {id: "suspend", tile: "Sleep", text: "Sleep", words: "suspend veille", glyph: "\uf236", power: true},
-        {id: "hibernate", tile: "Hibernate", text: "Hibernate", words: "hiberner", glyph: "\uf7a2", power: true},
-        {id: "reboot", tile: "Restart", text: "Restart the computer", words: "reboot redemarrer", glyph: "\uf2f9", power: true},
-        {id: "poweroff", tile: "Shut down", text: "Shut down the computer", words: "power off eteindre arreter", glyph: "\uf011", power: true},
-        {id: "clipboard", text: "Clipboard", words: "copy paste history presse papiers coller", glyph: "\uf0ea", run: () => clipOpen()},
-        {id: "clock", text: "Date and time", words: "clock seconds format heure horloge", glyph: "\uf017", run: () => { expanded = true; clockOpen = true }},
-        {id: "reopen", text: "Reopen closed tab", words: "chrome rouvrir onglet", glyph: "\uf2ea", run: () => send("undo_close")},
-        {id: "gather", text: "Gather all tabs", words: "chrome window regrouper", glyph: "\uf5fd", run: () => send("merge_panes")},
-    ].filter(a => personal || !a.tile || a.id === "keys")
-    function act(a) { a.power ? power(a.id) : a.run() }
+        {id: "wifi", group: "link", tile: "Wi-Fi", text: "Wi-Fi", words: "network internet reseau connexion", glyph: "\uf1eb", on: !!status.network, run: () => show("wifi")},
+        {id: "bluetooth", group: "link", tile: "Bluetooth", text: "Bluetooth", words: "headphones device casque", glyph: "\uf025", run: () => show("bluetooth")},
+        {id: "tailscale", group: "link", tile: "Tailscale", text: "Tailscale", words: "vpn", glyph: "\uf6ff", on: !!status.ip, run: () => run(["tailscale", status.ip ? "down" : "up"])},
+        {id: "drive", text: "Google Drive", words: "files cloud fichiers", glyph: "\uf0c2", on: !!status.drive, run: () => run(["systemctl", "--user", "restart", "rclone-drive.service"])},
+        {id: "area", group: "take", tile: "Area", text: "Capture an area", words: "screenshot zone", glyph: "\uf125", run: () => run(["vanta-shot", "area"])},
+        {id: "screen", group: "take", tile: "Screen", text: "Capture the screen", words: "screenshot ecran", glyph: "\uf030", run: () => run(["vanta-shot", "full"])},
+        {id: "video", group: "take", tile: recorder.running ? "Stop" : "Record", text: recorder.running ? "Stop recording" : "Record the screen", words: "video film", glyph: recorder.running ? "\uf04d" : "\uf03d", on: recorder.running, run: () => { recorder.running ? recorder.signal(2) : recorder.running = true }},
+        {id: "lock", group: "power", tile: "Lock", text: "Lock the screen", words: "verrouiller session", glyph: "\uf023", run: () => run(["vanta-lock"])},
+        {id: "keys", text: "Keyboard shortcuts", words: "help raccourcis touches", glyph: "\uf11c", on: page === "keys", run: () => show("keys")},
+        {id: "clock", text: "Date and time", words: "clock seconds format heure horloge", glyph: "\uf017", run: () => show("clock")},
+        {id: "space", text: "New space", words: "group workspace espace groupe", glyph: "\uf5fd", run: () => newSpace(null)},
+        {id: "gather", text: "Gather all tabs", words: "chrome window regrouper", glyph: "\uf066", run: () => send("merge_panes")},
+        {id: "suspend", group: "power", tile: "Sleep", text: "Sleep", words: "suspend veille", glyph: "\uf236", power: true},
+        {id: "hibernate", text: "Hibernate", words: "hiberner", glyph: "\uf7a2", power: true},
+        {id: "reboot", group: "power", tile: "Restart", text: "Restart the computer", words: "reboot redemarrer", glyph: "\uf2f9", power: true},
+        {id: "poweroff", group: "power", tile: "Shut down", text: "Shut down the computer", words: "power off eteindre arreter", glyph: "\uf011", power: true},
+        {id: "battery", text: "Battery", words: "power charge batterie", glyph: "\uf240", run: () => show("battery")},
+        {id: "keylight", text: "Keyboard light", words: "keys backlight clavier touches eclairage retroeclairage", glyph: "\uf11c", run: () => { if (keyLight) setKeyLight((keyLight.value + 1) % (keyLight.max + 1)) }},
+        {id: "clipboard", text: "Clipboard", words: "copy paste history presse papiers coller", glyph: "\uf0ea", run: () => show("clipboard")},
+        {id: "reopen", text: "Reopen closed tab", words: "chrome undo rouvrir onglet annuler", glyph: "\uf2ea", run: () => undoClose()},
+    ].concat(spaces.map(s => ({id: "space-" + s.id, text: s.name, words: "space espace", glyph: "\uf5fd", run: () => goSpace(s.id)}))).filter(a => personal || ["keys", "clock", "space", "gather", "reopen"].includes(a.id) || /^space-/.test(a.id))
+    // The panel leaves the picture before it is taken.
+    function act(a) { if (a.group === "take" || a.id === "lock") leavePage(); a.power ? power(a.id) : a.run() }
 
     // ---- Clipboard: Super+V lists what was copied; choosing pastes it ---------------------
     property var clips: []
-    property bool clipping: false
     readonly property string clipTool: Quickshell.shellDir + "/clip.sh"
     function clipRead(line) {
         try { const c = JSON.parse(line); clips = (c.forget ? [] : [c]).concat(clips.filter(o => o.id !== (c.forget || c.id))) } catch(e) {}
     }
-    function clipOpen() { if (clipping) return endEdit(); edit(true); clipping = true }
     function clipPaste(c) {
-        const w = focused; endEdit()
+        const w = focused; leavePage()
         run([clipTool, "paste", c.id, w && /^(foot|kitty|footclient|alacritty)/i.test(w.class) ? "CTRL SHIFT" : "CTRL", w ? w.address : ""])
     }
     function clipForget(c) { clips = clips.filter(o => o.id !== c.id); run([clipTool, "forget", c.id]) }
     Process { running: root.personal; command: ["bash", "-c", '"$0" list; exec "$0" watch', root.clipTool]; stdout: SplitParser { onRead: line => root.clipRead(line) } }
 
-    // ---- Date and time: one Qt format, set by choices or typed freely ---------------------
-    property bool clockOpen: false
-    property string clockFormat: "ddd d MMM HH:mm"
-    property var dayNames: []
-    readonly property var clockParts: Logic.clockParts(clockFormat)
-    readonly property string clockText: Logic.clockText(clock.date, clockFormat, dayNames, (d, f) => d.toLocaleString(Qt.locale("en_US"), f))
-    function setClock(format, names) { clockFormat = format; dayNames = names; setting("set_clock", {format: format, names: names}) }
-    function clockPart(name, value) { const p = Object.assign({}, clockParts); p[name] = value; setClock(Logic.clockFormat(p), dayNames) }
+    // ---- Date and time: one Qt format, written by hand or by a preset ---------------------
+    property string clockFormat: "HH:mm  ddd d MMM"
+    function clockWrite(format) { return clock.date.toLocaleString(Qt.locale("en_US"), format) }
+    readonly property string clockText: clockWrite(clockFormat)
+    function setClock(format) { clockFormat = format; setting("set_clock", {format: format, names: []}) }
 
     // ---- Notifications: shown in the bar for a moment, then kept behind the bell ----------
     property var fresh: []
+    property var came: ({})
+    function age(n) { const at = came[n.id]; return at ? Logic.ago(clock.date.getTime() - at) : "" }
     property bool quiet: false
     readonly property var notes: server.item ? server.item.trackedNotifications.values : []
     readonly property var freshNotes: notes.filter(n => fresh.includes(n.id)).reverse()
     function openNote(n) {
         const main = n.actions.find(a => a.identifier === "default"), name = (n.desktopEntry || n.appName).toLowerCase()
         const w = windows.find(w => (w.class || "").toLowerCase() === name)
-        if (page === "notes") page = ""
+        if (page === "notes") leavePage()
         if (w && !main) dispatch([focusCall(w.address)])
         if (main) main.invoke(); else n.dismiss()
+    }
+    // The page or the window that is playing.
+    function openPlayer(p) {
+        const title = p.trackTitle || "", chrome = /chrom/i.test(p.desktopEntry + p.identity)
+        const item = chrome ? all.find(i => i.kind === "tab" && title && i.title.includes(title)) || all.find(i => i.audible) : all.find(i => i.kind === "window" && i.app.toLowerCase().includes((p.desktopEntry || p.identity).toLowerCase()))
+        if (item) open(item); else if (p.canRaise) p.raise()
     }
     function settleNote(n) { fresh = fresh.filter(id => id !== n.id); if (n.transient) n.expire() }
     LazyLoader {
@@ -428,6 +883,7 @@ ShellRoot {
             bodySupported: true; actionsSupported: true; imageSupported: true; persistenceSupported: true
             onNotification: n => {
                 n.tracked = true
+                root.came = Object.assign({}, root.came, {[n.id]: Date.now()})
                 if (!root.quiet || n.urgency === NotificationUrgency.Critical) root.fresh = root.fresh.filter(id => id !== n.id).concat([n.id])
                 const old = trackedNotifications.values
                 if (old.length > 60) old[0].expire()
@@ -438,18 +894,27 @@ ShellRoot {
     // ---- Keyboard shortcuts (keys are set in hyprland.lua) -------------------------------
     // Several quick presses continue from the last row asked for, not from the one on screen.
     property string stepped: ""
-    readonly property var rows: items.filter(i => !i.pinned || i.view !== null)
+    readonly property var rows: items
+    readonly property var pages: items.filter(i => i.kind !== "gap")
     Timer { id: stepping; interval: 400; onTriggered: root.stepped = "" }
     function step(by) {
-        const now = currentItem(), next = Logic.neighbour(rows, stepped || (now ? now.key : ""), by)
+        const now = backItem(), next = Logic.neighbour(pages, stepped || (now ? now.key : ""), by)
         if (!next) return
         stepped = next.key; stepping.restart(); open(next)
     }
-    function shift(by) {
-        const now = currentItem()
-        if (!now) return
-        order = Logic.shifted(rows, now.key, by).concat(items.filter(i => !rows.includes(i)).map(i => i.key))
-        if (now.kind === "tab") setting("move_tab", {id: now.id, index: Logic.tabIndex(rows, order, now)})
+    function shift(by) { const now = currentItem(); if (now && !now.hover) rearrange(now, Logic.shifted(rows, now.key, by)) }
+    // To the place shown by its number.
+    // An empty place is simply taken, and the old one stays empty.
+    function placeAt(index, item) {
+        const now = item || currentItem()
+        if (!now || now.hover) return
+        if (!rows[index] || rows[index].kind === "gap") return now.view === null ? rearrange(now, Logic.swapped(pad(index), now.key, index)) : undefined
+        const keys = rows.map(r => r.key).filter(k => k !== now.key)
+        keys.splice(index, 0, now.key); rearrange(now, keys)
+    }
+    function rearrange(item, keys) {
+        order = keys.concat(order.filter(k => !keys.includes(k)))
+        if (item.kind === "tab") setting("move_tab", {id: item.id, index: Logic.tabIndex(all, order, item)})
         refresh()
     }
     function resizeStep(by) {
@@ -457,10 +922,14 @@ ShellRoot {
         if (line) { resizePane(line, Logic.nextRatio((line.at - line.from) / line.size, by)); settled.restart() }
     }
     component Key: GlobalShortcut { appid: "vanta" }
-    Key { name: "open"; onPressed: root.choosing && root.listing && !root.clipping ? root.endEdit() : root.edit(true) }
-    // The Windows key alone, told on release.
-    Key { name: "super"; onReleased: root.choosing && root.listing && !root.clipping ? root.endEdit() : root.edit(true) }
-    Key { name: "clipboard"; onPressed: root.clipOpen() }
+    Key { name: "open"; onPressed: root.choosing && root.listing ? root.endEdit() : root.edit(true) }
+    // The Windows key alone, told on release: a short press opens the list, holding it shows the row numbers.
+    property bool numbers: false
+    property double heldSince: 0
+    Timer { id: numbersEnd; interval: 10000; onTriggered: root.numbers = false }
+    Key { name: "hold"; onPressed: { root.heldSince = Date.now(); root.numbers = true; numbersEnd.restart() } onReleased: root.numbers = false }
+    Key { name: "super"; onReleased: { const short = Date.now() - root.heldSince < 300; root.numbers = false; if (short) root.choosing && root.listing ? root.endEdit() : root.edit(true) } }
+    Key { name: "clipboard"; onPressed: root.show("clipboard") }
     Key { name: "notes"; onPressed: root.show("notes") }
     Key { name: "address"; onPressed: root.edit(false) }
     Key { name: "next"; onPressed: root.step(1) }
@@ -474,19 +943,49 @@ ShellRoot {
     Key { name: "merge"; onPressed: root.send("merge_panes") }
     Key { name: "bar"; onPressed: root.toggle() }
     Key { name: "night"; onPressed: root.night(root.kelvin === 6500 ? 3000 : 6500) }
-    Key { name: "settings"; onPressed: root.toggleDrawer() }
+    Key { name: "settings"; onPressed: root.show("settings") }
     Key { name: "keys"; onPressed: root.show("keys") }
-    Instantiator { model: 9; delegate: Key { required property int index; name: "row" + (index + 1); onPressed: { const i = root.rows[index]; if (i) root.open(i) } } }
+    Key { name: "undo"; onPressed: root.undoClose() }
+    Key { name: "click"; onPressed: root.clicked() }
+    Key { name: "louder"; onPressed: root.nudgeSound(1) }
+    Key { name: "quieter"; onPressed: root.nudgeSound(-1) }
+    Key { name: "brighter"; onPressed: root.nudgeLight(1) }
+    Key { name: "darker"; onPressed: root.nudgeLight(-1) }
+    Key { name: "float"; onPressed: root.toggleFloat() }
+    Key { name: "floatpage"; onPressed: { const now = root.currentItem(); if (now) now.hover ? root.floatBack(now) : root.floatOut(now) } }
+    Key { name: "floatkeep"; onPressed: root.keepFloat(root.floats.find(i => i.active) || root.floats.find(i => i.shown)) }
+    Key { name: "floatmove"; onPressed: root.grabStart("", "move"); onReleased: root.grabEnd() }
+    Key { name: "floatsize"; onPressed: root.grabStart("", "rb"); onReleased: root.grabEnd() }
+    Key { name: "spacenext"; onPressed: root.nextSpace(1) }
+    Key { name: "spaceprevious"; onPressed: root.nextSpace(-1) }
+    Instantiator { model: 9; delegate: Key { required property int index; name: "row" + (index + 1); onPressed: root.goPlace(index) } }
+    Instantiator { model: 9; delegate: Key { required property int index; name: "place" + (index + 1); onPressed: root.placeAt(index) } }
     property var shortcuts: []
-onPageChanged: if (page === "keys") hypr.ask("j/binds", text => { try { shortcuts = Logic.shortcuts(JSON.parse(text)) } catch(e) {} })
 
     property int brightness: -1
     Process {
         id: light; running: root.personal; command: ["brightnessctl", "-m", "-c", "backlight"]
         stdout: StdioCollector { onStreamFinished: { const f = text.trim().split(","); if (f.length < 5) return; root.brightness = parseInt(f[3]); lightFile.path = "/sys/class/backlight/" + f[0] + "/brightness" } }
     }
+    Process { id: lightSet; running: root.brightness >= 0; stdinEnabled: true; command: ["sh", "-c", "while read -r v; do brightnessctl -q -c backlight set \"$v%\"; done"] }
+    function setLight(v) { brightness = v; lightSet.write(Math.round(v) + "\n") }
+    // Keys of the keyboard: the same steps as the strips, down to 1 %, then silence.
+    function nudgeLight(by) { if (brightness >= 0) setLight(Math.max(1, Math.min(100, Logic.stepped(brightness, by, 5)))) }
+    function nudgeSound(by) {
+        const a = sink && sink.audio
+        if (!a) return
+        const now = Math.round(a.volume * 100)
+        if (a.muted) { if (by > 0) a.muted = false; return }
+        if (by < 0 && now <= 1) { a.muted = true; return }
+        a.volume = Math.max(1, Math.min(100, Logic.stepped(now, by, 5))) / 100
+    }
     FileView { id: lightFile; path: ""; watchChanges: true; onFileChanged: lightRead.restart() }
     Timer { id: lightRead; interval: 60; onTriggered: light.running = true }
+
+    // Light under the keys, when the keyboard has one: {device, value, max}
+    property var keyLight: null
+    Process { id: keyRead; running: root.personal; command: ["sh", "-c", "brightnessctl -m -l -c leds 2>/dev/null | grep -m1 kbd_backlight"]; stdout: StdioCollector { onStreamFinished: { const f = text.trim().split(","); if (f.length >= 5 && f[4] > 0) root.keyLight = {device: f[0], value: parseInt(f[2]), max: parseInt(f[4])} } } }
+    function setKeyLight(v) { if (!keyLight) return; keyLight = Object.assign({}, keyLight, {value: v}); run(["brightnessctl", "-q", "-d", keyLight.device, "set", String(v)]) }
 
     // ---- System ------------------------------------------------------------------------
     property bool sizing: false
@@ -495,14 +994,30 @@ onPageChanged: if (page === "keys") hypr.ask("j/binds", text => { try { shortcut
         if (expanded) barWidth = Math.abs(w - 240) <= 12 ? 240 : Math.round(Math.max(180, Math.min(420, w)))
     }
     function toggle() { expanded = !expanded; page = ""; endEdit(); setting("set_bar", {compact: !expanded}) }
-    function show(name) { expanded = true; endEdit(); pendingPower = ""; page = page === name ? "" : name }
     function night(k) { kelvin = k; run(k === 6500 ? ["hyprctl","hyprsunset","identity"] : ["hyprctl","hyprsunset","temperature",String(k)]) }
     // Asks once more before the session stops.
     function power(action) { if (pendingPower === action) { pendingPower = ""; turnOff(action) } else pendingPower = action }
-    function turnOff(action) { run(action === "hibernate" ? ["vanta-hibernate"] : ["systemctl", action]) }
+    // The rows close one by one while the computer stops: what is remembered must not change any more.
+    Timer { id: reallyClosing; interval: 60000; onTriggered: root.closing = false }
+    function turnOff(action) { keep(); if (action === "reboot" || action === "poweroff") { closing = true; reallyClosing.restart() } run(action === "hibernate" ? ["vanta-hibernate"] : ["systemctl", action]) }
     readonly property var sink: Pipewire.defaultAudioSink
     readonly property var battery: UPower.displayDevice
     readonly property bool hasBattery: battery && battery.ready && battery.isLaptopBattery
+    readonly property int charge: hasBattery ? Math.round(battery.percentage * 100) : 100
+    readonly property bool unplugged: hasBattery && UPower.onBattery
+    readonly property string powerState: Logic.batteryState(unplugged, hasBattery && battery.state === UPowerDeviceState.Charging ? "Charging" : "")
+    property int warned: 100
+    onChargeChanged: watchBattery()
+    onUnpluggedChanged: watchBattery()
+    function watchBattery() {
+        if (!hasBattery) return
+        const s = Logic.batteryStep(charge, unplugged, warned)
+        warned = s.warned
+        if (!unplugged) return lastMinute.stop()
+        if (s.step === 15) run(["notify-send", "-a", "Battery", "Battery at " + charge + " %", Logic.duration(battery.timeToEmpty) ? Logic.duration(battery.timeToEmpty) + " left" : ""])
+        else if (s.step) { run(["notify-send", "-a", "Battery", "-u", "critical", "Battery at " + charge + " %", "Everything is saved and the computer stops in one minute. Plug it in to go on."]); lastMinute.restart() }
+    }
+    Timer { id: lastMinute; interval: 60000; onTriggered: if (root.unplugged) root.run(["vanta-hibernate", "--or-sleep"]) }
     PwObjectTracker { objects: root.sink ? [root.sink] : [] }
     // Wakes up every second only when seconds are shown.
     SystemClock { id: clock; precision: /s/.test(root.clockFormat.replace(/'[^']*'/g, "")) ? SystemClock.Seconds : SystemClock.Minutes }
@@ -513,7 +1028,7 @@ onPageChanged: if (page === "keys") hypr.ask("j/binds", text => { try { shortcut
     function readWindows() {
         hypr.ask("j/clients", text => {
             if (text === windowsText) return
-            try { windows = JSON.parse(text); windowsText = text; refresh() } catch(e) {}
+            try { windows = JSON.parse(text); windowsText = text; refresh(); settleFloats() } catch(e) { console.warn(e) }
         })
     }
     Process {
@@ -545,6 +1060,7 @@ onPageChanged: if (page === "keys") hypr.ask("j/binds", text => { try { shortcut
             // Some programs animate their title all the time: titles alone are read four times a second.
             if (message.startsWith("windowtitlev2>>")) { if (!titles.running) titles.start(); return }
             // A new title also repeats which window is active: only a real change counts.
+            if (root.blank && /^activewindowv2>>[0-9a-f]+/.test(message)) { root.blank = false; root.activeMessage = "" }
             if (message.startsWith("activewindowv2>>")) { if (message === root.activeMessage) return; root.activeMessage = message }
             if (/^(openwindow|closewindow|activewindowv2|movewindowv2|workspacev2|fullscreen|configreloaded|changefloatingmode)>>/.test(message) && !wmDebounce.running) wmDebounce.start() } }
     }
@@ -554,7 +1070,7 @@ onPageChanged: if (page === "keys") hypr.ask("j/binds", text => { try { shortcut
     Timer { id: wmDebounce; interval: 4; onTriggered: root.readWindows() }
     Timer { interval: wmEvents.connected ? 30000 : 3000; running: true; repeat: true; triggeredOnStart: true; onTriggered: { if (!wmEvents.connected) wmEvents.connected = true; wmDebounce.restart(); if (!terminalPoll.running) terminalPoll.running = true } }
     // Sensors and network are only read while the settings are open.
-    Timer { interval: 3000; running: root.personal && root.drawer; repeat: true; onTriggered: if (!statusPoll.running) statusPoll.running = true }
+    Timer { interval: 3000; running: root.personal && root.page === "settings"; repeat: true; onTriggered: if (!statusPoll.running) statusPoll.running = true }
 
     IpcHandler {
         target: "vanta"
@@ -566,19 +1082,8 @@ onPageChanged: if (page === "keys") hypr.ask("j/binds", text => { try { shortcut
         function close(): void { root.closeCurrent() }
         function merge(): void { root.send("merge_panes") }
         function night(): void { root.night(root.kelvin === 6500 ? 3000 : 6500) }
-        function settings(): void { root.toggleDrawer() }
+        function settings(): void { root.show("settings") }
         function keys(): void { root.show("keys") }
-    }
-
-    component Caption: Text { Layout.fillWidth: true; Layout.topMargin: 6; leftPadding: 8; height: 20; font.pixelSize: 11; color: "#6b6b75"; elide: Text.ElideRight }
-    component Field: TextInput {
-        property string hint: ""
-        property color hintColor: "#6b6b75"
-        leftPadding: 8; rightPadding: 8; clip: true
-        height: 28; verticalAlignment: TextInput.AlignVCenter
-        color: root.ink; font.pixelSize: 12; selectByMouse: true; selectionColor: "#4a4a53"
-        Rectangle { anchors.fill: parent; z: -1; color: "#141418" }
-        Text { visible: !parent.text && !parent.activeFocus || !parent.text && parent.hint !== ""; anchors.fill: parent; leftPadding: 8; verticalAlignment: Text.AlignVCenter; text: parent.hint; color: parent.hintColor; font.pixelSize: 12; elide: Text.ElideRight }
     }
 
     PanelWindow {
@@ -591,38 +1096,82 @@ onPageChanged: if (page === "keys") hypr.ask("j/binds", text => { try { shortcut
         WlrLayershell.namespace: "vanta"
         // The sidebar only takes the keyboard while something is typed in it.
         // Taken firmly at first (also from a shortcut), then kept only until something else is clicked.
-        WlrLayershell.keyboardFocus: !root.editing ? WlrKeyboardFocus.None : taking ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.OnDemand
+        WlrLayershell.keyboardFocus: !needs ? WlrKeyboardFocus.None : taking ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.OnDemand
         property bool taking: false
-        Connections { target: root; function onEditingChanged() { panel.taking = root.editing; if (root.editing) taken.restart() } }
+        readonly property bool needs: root.editing || root.page !== ""
+        onNeedsChanged: { taking = needs; if (needs) taken.restart() }
         function holdKeyboard() { taking = true; taken.restart() }
         Timer { id: taken; interval: 150; onTriggered: panel.taking = false }
-        Item { id: keepFocus }
+        Item { id: keepFocus; Keys.onEscapePressed: root.leavePage() }
+        // A press outside of what is being typed, or above a panel, leaves it and still reaches what is under the pointer.
+        Item {
+            id: catcher
+            z: 5; anchors.fill: parent
+            PointHandler {
+                acceptedButtons: Qt.AllButtons
+                onActiveChanged: {
+                    if (!active) return Qt.callLater(() => { if (root.paged && root.page === "" && !root.editing) root.endEdit() })
+                    const p = point.pressPosition, f = catcher.Window.activeFocusItem, q = f ? f.mapFromItem(catcher, p.x, p.y) : null
+                    if (root.editing && q && !(q.x >= 0 && q.y >= 0 && q.x < f.width && q.y < f.height) && (f.loose || root.page === "" && !root.choosing)) { if (root.page === "") root.paged = true; root.editing = false; keepFocus.forceActiveFocus() }
+                    if (root.page !== "" && p.y < sheet.y) root.page = ""
+                }
+            }
+        }
 
 
         ColumnLayout {
             anchors.fill: parent
             spacing: 0
 
-            // Navigation and address on one line. While editing, the full address unfolds.
+            // The most used actions, in the corner of the screen: five equal cells that never move.
+            // This page on the left, something new on the right.
+            GridLayout {
+                Layout.fillWidth: true
+                columns: root.expanded ? 5 : 1; columnSpacing: 0; rowSpacing: 0
+                Tool { Layout.fillWidth: true; Layout.preferredWidth: 1; glyph: "\uf060"; enabled: !!root.activeTab; onClicked: root.send("go_back") }
+                Tool { Layout.fillWidth: true; Layout.preferredWidth: 1; glyph: "\uf061"; enabled: !!root.activeTab; onClicked: root.send("go_forward") }
+                Tool { Layout.fillWidth: true; Layout.preferredWidth: 1; glyph: "\uf2f9"; enabled: !!root.activeTab; onClicked: root.send("reload") }
+                Tool { Layout.fillWidth: true; Layout.preferredWidth: 1; raised: true; size: 17; glyph: "\u002b"; onClicked: { if (!root.expanded) { root.expanded = true; root.foldBack = true } root.newPage() } }
+                Tool { visible: root.personal; Layout.fillWidth: true; Layout.preferredWidth: 1; raised: true; glyph: "\uf120"; onClicked: root.terminal([]) }
+                Tool { visible: !root.expanded; Layout.fillWidth: true; glyph: "\uf002"; onClicked: root.edit(true) }
+            }
+
+            // Address, and everything that can be opened. While editing, the full address unfolds.
             RowLayout {
                 visible: root.expanded
                 Layout.fillWidth: true
                 spacing: 0
-                Glyph { visible: !root.editing; implicitWidth: 24; glyph: "\uf053"; tip: "Back"; enabled: !!root.activeTab; onClicked: root.send("go_back") }
-                Glyph { visible: !root.editing; implicitWidth: 24; glyph: "\uf054"; tip: "Forward"; enabled: !!root.activeTab; onClicked: root.send("go_forward") }
-                Glyph { visible: !root.editing; implicitWidth: 24; glyph: "\uf2f9"; tip: "Reload"; enabled: !!root.activeTab; onClicked: root.send("reload") }
+                Field {
+                    id: nameField
+                    visible: !!root.naming; Layout.fillWidth: true; Layout.preferredHeight: 32
+                    hint: root.naming ? root.naming.hint : ""
+                    onAccepted: { const n = root.naming, t = text.trim(); root.endEdit(); if (n && t) n.done(t) }
+                    Keys.onEscapePressed: root.endEdit()
+                }
                 Field {
                     id: address
+                    glyph: "\uf002"
+                    visible: !root.naming
                     Layout.fillWidth: true
-                    Layout.preferredHeight: root.editing ? Math.min(118, Math.max(28, contentHeight + 10)) : 28
+                    Layout.preferredHeight: root.editing ? Math.min(120, Math.max(32, contentHeight + 14)) : 32
                     wrapMode: TextInput.WrapAnywhere
-                    hint: root.clipping ? "Clipboard" : root.editing ? "Address, search or app" : root.activeTab ? Logic.shortUrl(root.activeTab.url) || "Search" : "Search"
-                    hintColor: root.activeTab && !root.editing ? "#c4c4cc" : "#6b6b75"
+                    hint: root.choosing || root.editing && focus ? "App, page, file, sum…" : root.activeTab ? Logic.shortUrl(root.activeTab.url) || "Go to…" : "Go to…"
+                    hintColor: root.activeTab && !root.editing ? "#a1a1aa" : "#6b6b75"
                     onActiveFocusChanged: if (activeFocus && !root.editing) root.edit(false)
                     onTextEdited: root.query = text.trim()
+                    // What Enter will do, after the typed letters. The right arrow writes it.
+                    readonly property var next: root.choosing && root.query !== "" ? root.choices[root.choice] || null : null
+                    readonly property string rest: !next || next.search || next.key === "web" || next.kind === "sum" ? "" : next.rest || " — " + (next.kind === "web" ? next.value || Logic.shortUrl(next.url) : next.text)
+                    Text {
+                        visible: address.rest !== "" && address.cursorPosition === address.length && address.selectedText === "" && address.contentHeight < 24
+                        x: address.cursorRectangle.x + 1; width: Math.max(0, address.width - x - 4); height: 32
+                        verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; textFormat: Text.PlainText
+                        text: address.rest; color: "#77777f"; font.pixelSize: 12
+                    }
                     onAccepted: root.submit()
                     Keys.onEscapePressed: root.endEdit()
                     Keys.onPressed: event => {
+                        if ((event.key === Qt.Key_Right || event.key === Qt.Key_End) && next && next.rest && cursorPosition === length && selectedText === "") { text = text.trim() + next.rest; root.query = text; event.accepted = true; return }
                         const by = event.key === Qt.Key_Down || event.key === Qt.Key_Tab ? 1 : event.key === Qt.Key_Up || event.key === Qt.Key_Backtab ? -1 : 0
                         if (!by || !root.choosing) return
                         root.choice = Math.max(0, Math.min(root.choices.length - 1, root.choice + by))
@@ -630,78 +1179,77 @@ onPageChanged: if (page === "keys") hypr.ask("j/binds", text => { try { shortcut
                     }
                     Connections { target: root; function onEditingChanged() { if (!root.editing) address.text = "" } }
                 }
+                // Always at the same place: one click leaves, whatever was being done.
+                Glyph { visible: root.editing && (address.focus || nameField.focus); Layout.alignment: Qt.AlignTop; implicitWidth: 40; implicitHeight: 32; size: 14; glyph: "\uf00d"; idle: "#c4c4cc"; onClicked: root.endEdit() }
             }
 
-            // Pinned pages
-            GridLayout {
-                visible: root.pins.length > 0 && root.page === "" && !root.choosing
-                Layout.fillWidth: true
-                rowSpacing: 0; columnSpacing: 0
-                columns: root.expanded ? Math.max(1, Math.floor(root.barWidth / 34)) : 1
+            // Spaces: only there once a second one exists. A row can be dropped on a name.
+            RowLayout {
+                id: spaceRow
+                visible: root.spaces.length > 1 && !root.choosing
+                Layout.fillWidth: true; spacing: 0
                 Repeater {
-                    model: root.pins
-                    delegate: MouseArea {
-                        id: pin
+                    model: root.expanded ? root.spaces : root.spaces.filter(s => s.id === root.space)
+                    delegate: Line {
+                        id: spaceName
                         required property var modelData
-                        readonly property var tab: root.pinTab(modelData)
-                        readonly property bool on: !!tab && !!root.activeTab && tab.id === root.activeTab.id
-                        Layout.fillWidth: true
-                        implicitHeight: 30
-                        hoverEnabled: true
+                        readonly property bool current: modelData.id === root.space
+                        Layout.fillWidth: true; Layout.preferredWidth: 1; centered: true
                         acceptedButtons: Qt.LeftButton | Qt.RightButton
-                        onContainsMouseChanged: containsMouse ? Tip.show(modelData.name, pin) : Tip.hide(pin)
-                        onClicked: mouse => mouse.button === Qt.RightButton ? root.openMenu({pin: modelData}, pin) : root.openPin(modelData)
-                        Icon { id: pinImage; anchors.centerIn: parent; width: 16; height: 16; sourceSize: Qt.size(32, 32); source: root.favicon(pin.tab && pin.tab.favIconUrl) || root.favicon(pin.modelData.icon); opacity: pin.on || pin.containsMouse ? 1 : pin.tab ? .85 : .4 }
-                        Text { anchors.centerIn: parent; visible: pinImage.status !== Image.Ready; text: "\uf0ac"; color: pin.on || pin.containsMouse ? root.ink : root.dim; font { family: "Font Awesome 6 Free"; styleName: "Solid"; weight: Font.Black; pixelSize: 13 } }
-                        Rectangle { visible: pin.on; width: parent.width; height: 2; anchors.bottom: parent.bottom; color: root.accent }
+                        text: root.expanded ? modelData.name : modelData.name.slice(0, 2); on: current || root.overSpace === modelData.id
+                        onClicked: mouse => mouse.button === Qt.RightButton ? root.openMenu({space: modelData}, spaceName) : root.expanded ? root.goSpace(modelData.id) : root.nextSpace(1)
+                        onWheel: wheel => root.nextSpace(wheel.angleDelta.y > 0 ? -1 : 1)
+                        Rectangle { visible: spaceName.current || root.overSpace === spaceName.modelData.id; width: parent.width; height: 2; anchors.bottom: parent.bottom; color: root.overSpace === spaceName.modelData.id ? "#8b8b94" : root.accent }
                     }
                 }
             }
 
-            Line { visible: root.expanded && root.page === "" && !root.choosing; Layout.fillWidth: true; glyph: "\u002b"; text: "Open"; onClicked: root.edit(true) }
-            Glyph { visible: !root.expanded; Layout.fillWidth: true; glyph: "\u002b"; tip: "Open"; onClicked: root.edit(true) }
-
             // Everything that is open
             ListView {
                 id: list
-                visible: root.page === "" && !root.choosing
+                visible: !root.choosing
                 Layout.fillHeight: true
                 Layout.fillWidth: true
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
-                model: ScriptModel { values: root.items; objectProp: "key" }
+                model: ScriptModel { values: root.listed; objectProp: "key" }
                 delegate: MouseArea {
                     id: row
                     required property var modelData
                     required property int index
                     readonly property bool merging: root.mergeKey === modelData.key
                     readonly property bool dragged: !!root.drag && root.drag.key === modelData.key
-                    readonly property string picture: modelData.kind === "tab" ? root.favicon(modelData.icon) : root.iconFor(modelData.app)
+                    readonly property string picture: modelData.kind === "gap" ? "" : modelData.kind === "tab" ? root.favicon(modelData.icon) : root.iconFor(modelData.app)
+                    readonly property bool vacant: modelData.kind === "gap"
+                    readonly property bool here: vacant && root.blank && root.gapAt === modelData.key
+                    readonly property bool numbered: root.numbers && modelData.place < 9 || vacant
                     property real pressY: 0
                     width: ListView.view.width
-                    height: modelData.pinned && modelData.view === null ? 0 : root.rowHeight
-                    visible: height > 0
+                    height: root.rowHeight
                     opacity: dragged ? .35 : 1
                     acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
                     preventStealing: true
                     onPressed: mouse => pressY = mouse.y
                     onPositionChanged: mouse => {
-                        if (!(pressedButtons & Qt.LeftButton)) return
+                        if (!(pressedButtons & Qt.LeftButton) || vacant) return
                         if (!root.drag && Math.abs(mouse.y - pressY) > 6) root.drag = modelData
-                        if (root.drag) root.dragMove(mapToItem(list, 0, mouse.y).y)
+                        if (root.drag) { const out = mapToItem(null, mouse.x, mouse.y); root.dragOut = out.x > panel.width + 30 ? {x: root.screenOf.x + out.x, y: root.screenOf.y + out.y} : null; const p = mapToItem(spaceRow, mouse.x, mouse.y); root.dragMove(mapToItem(list, 0, mouse.y).y, spaceRow.visible && p.y >= 0 && p.y < spaceRow.height && p.x >= 0 && p.x < spaceRow.width ? root.spaces[Math.floor(p.x / spaceRow.width * root.spaces.length)].id : "") }
                     }
                     onReleased: mouse => {
                         if (root.drag) return root.dragEnd()
                         if (!containsMouse) return
                         if (mouse.button === Qt.LeftButton) root.open(modelData)
                         else if (mouse.button === Qt.MiddleButton) root.close(modelData)
-                        else root.openMenu(modelData, row)
+                        else if (!vacant) root.openMenu(modelData, row)
                     }
                     onCanceled: root.cancelDrag()
                     HoverHandler { id: hover }
-                    // What is on screen: green edge. Shown together: one continuous edge.
-                    Rectangle { width: 2; height: parent.height; color: row.modelData.active ? root.accent : "#55555e"; visible: row.modelData.shown }
-                    Rectangle { width: 2; height: parent.height; color: "#3a3a42"; visible: row.modelData.block !== "" && !row.modelData.shown }
+                    // Every row is a block of its own; pages shown together are one block. An empty place is a hole.
+                    readonly property bool joined: modelData.block === "first" || modelData.block === "middle"
+                    Rectangle { z: -2; width: parent.width; height: parent.height - (row.joined ? 0 : 1); color: row.modelData.active || row.here ? "#2b2b33" : hover.hovered && !root.drag ? "#212127" : row.modelData.shown ? "#1e1e24" : row.vacant ? "transparent" : "#151519" }
+                    // What is on screen has a white edge. Shown together: one continuous edge.
+                    Rectangle { width: 3; height: parent.height - (row.joined ? 0 : 1); color: row.modelData.active || row.here ? root.accent : "#55555e"; visible: row.modelData.shown || row.here }
+                    Rectangle { width: 3; height: parent.height - (row.joined ? 0 : 1); color: "#3a3a42"; visible: row.modelData.block !== "" && !row.modelData.shown }
                     // Filling line while a row is held over another one, then ready to merge.
                     Rectangle { anchors.fill: parent; color: "#33333c"; visible: row.merging; z: -1 }
                     Rectangle {
@@ -711,30 +1259,34 @@ onPageChanged: if (page === "keys") hypr.ask("j/binds", text => { try { shortcut
                         onVisibleChanged: if (visible) fill.restart(); else { fill.stop(); width = 0 }
                         NumberAnimation on width { id: fill; running: false; from: 0; to: row.width; duration: 500 }
                     }
-                    Icon { id: face; x: 8; width: 16; height: 16; anchors.verticalCenter: parent.verticalCenter; sourceSize: Qt.size(32, 32); source: row.picture; asynchronous: true; opacity: row.modelData.discarded ? .4 : 1 }
+                    Icon { id: face; x: 10; width: 16; height: 16; anchors.verticalCenter: parent.verticalCenter; sourceSize: Qt.size(32, 32); source: row.picture; asynchronous: true; visible: root.pictured && !row.numbered; opacity: row.modelData.discarded ? .4 : 1 }
                     Text {
-                        visible: face.status !== Image.Ready
-                        x: 8; width: 16; height: parent.height
+                        visible: root.pictured && face.status !== Image.Ready && !row.numbered
+                        x: 10; width: 16; height: parent.height
                         horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
                         text: "\uf0ac"; color: "#55555e"
                         font { family: "Font Awesome 6 Free"; styleName: "Solid"; weight: Font.Black; pixelSize: 12 }
                     }
+                    Text { visible: row.numbered && (root.pictured || row.vacant); x: 10; width: 16; height: parent.height; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; text: row.modelData.place + 1; color: row.vacant && !root.numbers && !row.here && !hover.hovered ? "#44444c" : "#ffffff"; font { pixelSize: 13; weight: Font.Bold } }
                     Text {
                         visible: root.expanded
-                        anchors { left: parent.left; leftMargin: 30; right: tools.left; top: parent.top; bottom: parent.bottom }
+                        anchors { left: parent.left; leftMargin: root.pictured || row.vacant ? 35 : 12; right: tools.left; top: parent.top; bottom: parent.bottom }
                         verticalAlignment: Text.AlignVCenter
-                        text: row.merging ? "Show side by side" : row.modelData.title
+                        text: row.merging ? (row.vacant ? "Put it here" : "Show side by side") : row.vacant ? "Empty" : row.modelData.title
                         elide: Text.ElideRight; textFormat: Text.PlainText
-                        font { pixelSize: 12; weight: row.modelData.active ? Font.DemiBold : Font.Normal }
-                        color: row.modelData.shown || hover.hovered || row.merging ? root.ink : row.modelData.discarded ? "#5c5c66" : "#a1a1aa"
+                        font { pixelSize: 14; weight: row.modelData.active ? Font.DemiBold : Font.Normal }
+                        color: row.modelData.shown || hover.hovered || row.merging || row.here ? root.ink : row.vacant ? "#44444c" : row.modelData.discarded ? "#6b6b75" : "#b4b4bc"
                     }
                     Row {
                         id: tools
                         visible: root.expanded
                         anchors { right: parent.right; top: parent.top; bottom: parent.bottom }
-                        Glyph { visible: row.modelData.kind === "tab" && (row.modelData.audible || row.modelData.muted); width: 22; height: parent.height; size: 10; glyph: row.modelData.muted ? "\uf6a9" : "\uf028"; onClicked: root.send("mute_tab", {id: row.modelData.id}) }
-                        Glyph { visible: hover.hovered && !root.drag && (row.modelData.view !== null || !row.modelData.active); width: 22; height: parent.height; size: 11; on: row.modelData.view !== null; glyph: "\uf0db"; onClicked: root.beside(row.modelData) }
-                        Glyph { width: 24; height: parent.height; size: 12; idle: hover.hovered ? "#c4c4cc" : "#55555e"; glyph: "\uf00d"; onClicked: root.close(row.modelData) }
+                        Glyph { visible: row.modelData.kind === "tab" && (row.modelData.audible || row.modelData.muted); width: 26; height: parent.height; size: 11; glyph: row.modelData.muted ? "\uf6a9" : "\uf028"; onClicked: root.send("mute_tab", {id: row.modelData.id}) }
+                        Glyph { visible: hover.hovered && !row.vacant && !root.drag && (row.modelData.view !== null || !row.modelData.active); width: 26; height: parent.height; size: 12; on: row.modelData.view !== null; glyph: "\uf0db"; onClicked: root.beside(row.modelData) }
+                        Glyph { visible: hover.hovered && !row.vacant && !root.drag; width: 26; height: parent.height; size: 12; glyph: "\uf2d2"; onClicked: root.floatOut(row.modelData) }
+                        // Without pictures the number takes the place of the cross.
+                        Text { visible: !root.pictured && root.numbers && row.modelData.place < 9 && !row.vacant; width: 32; height: parent.height; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; text: row.modelData.place + 1; color: "#ffffff"; font { pixelSize: 14; weight: Font.Bold } }
+                        Glyph { visible: !row.modelData.locked && (!row.vacant || hover.hovered) && !(root.numbers && !root.pictured && row.modelData.place < 9); width: 32; height: parent.height; size: 13; idle: hover.hovered ? "#c4c4cc" : "#55555e"; glyph: "\uf00d"; onClicked: root.close(row.modelData) }
                     }
                 }
                 Text {
@@ -744,10 +1296,10 @@ onPageChanged: if (page === "keys") hypr.ask("j/binds", text => { try { shortcut
                     text: root.online ? "Chrome is ready, with no window open." : root.windows.some(Logic.isChrome) ? "Connecting to Chrome…" : "Chrome is stopped. Open starts it again."
                 }
                 // Where the dragged row will land, and the row itself under the pointer.
-                Rectangle { visible: !!root.drag && root.mergeKey === ""; width: parent.width; height: 2; color: root.accent; y: Math.min(parent.height - 2, Math.max(0, root.dropIndex * root.rowHeight - list.contentY - 1)); z: 5 }
+                Rectangle { visible: !!root.drag && root.mergeKey === "" && root.overSpace === "" && !root.dragOut; width: parent.width; height: 2; color: root.accent; y: Math.min(parent.height - 2, Math.max(0, root.dropIndex * root.rowHeight - list.contentY - 1)); z: 5 }
                 Rectangle {
-                    visible: !!root.drag; z: 6; width: parent.width; height: root.rowHeight; y: root.dragY - height / 2; color: "#e617171b"
-                    Text { anchors.fill: parent; leftPadding: 30; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; textFormat: Text.PlainText; text: root.drag ? root.drag.title : ""; color: "#ffffff"; font.pixelSize: 12 }
+                    visible: !!root.drag; z: 6; width: parent.width; height: root.rowHeight; y: root.dragY - height / 2; color: "#e62b2b33"
+                    Text { anchors.fill: parent; leftPadding: root.pictured ? 35 : 12; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; textFormat: Text.PlainText; text: !root.drag ? "" : root.dragOut ? "Float here" : root.drag.title; color: "#ffffff"; font.pixelSize: 12 }
                 }
             }
 
@@ -759,6 +1311,8 @@ onPageChanged: if (page === "keys") hypr.ask("j/binds", text => { try { shortcut
                 clip: true; boundsBehavior: Flickable.StopAtBounds
                 model: ScriptModel { values: root.choices; objectProp: "key" }
                 currentIndex: root.choice
+                // The empty part of the list leaves it.
+                MouseArea { z: -1; anchors.fill: parent; acceptedButtons: Qt.LeftButton | Qt.RightButton; onClicked: root.endEdit() }
                 highlightMoveDuration: 0
                 delegate: Line {
                     id: row
@@ -768,81 +1322,149 @@ onPageChanged: if (page === "keys") hypr.ask("j/binds", text => { try { shortcut
                     readonly property string picture: modelData.app ? modelData.app.icon : !item ? "" : item.kind === "tab" ? root.favicon(item.icon) : root.iconFor(item.app)
                     readonly property var ready: modelData.app ? root.service(modelData.app.id) : null
                     width: ListView.view.width
-                    text: modelData.action && modelData.action.power && root.pendingPower === modelData.action.id ? "Press Enter to confirm" : modelData.clip && modelData.clip.image ? "" : modelData.text; icon: picture
-                    glyph: picture ? "" : modelData.action ? modelData.action.glyph : modelData.kind === "clip" ? (modelData.clip.image ? "" : "\uf0ea") : modelData.kind === "clear" ? "\uf1f8" : modelData.kind === "new" ? "\u002b" : modelData.kind === "web" && modelData.text.startsWith("Rechercher") ? "\uf002" : "\uf0ac"
-                    value: item ? "open" : ready === null ? "" : ready ? "ready" : "stopped"
-                    implicitHeight: thumb.visible ? 60 : 28; reserve: modelData.kind === "clip" ? 24 : 0
+                    text: modelData.action && modelData.action.power && root.pendingPower === modelData.action.id ? "Press Enter to confirm" : modelData.text; icon: picture
+                    glyph: picture ? "" : modelData.action ? modelData.action.glyph : modelData.kind === "new" ? "\u002b" : modelData.kind === "file" ? (modelData.file.project ? "\uf121" : "\uf15b") : modelData.kind === "sum" ? "\uf1ec" : modelData.search ? "\uf002" : modelData.kind === "web" && modelData.key !== "web" ? "\uf1da" : "\uf0ac"
+                    value: item ? (root.spaces.length > 1 && (root.spaces.find(s => s.id === root.homeOf[item.key]) || {}).name || "open") : modelData.file ? modelData.file.place.split("/").pop() : modelData.kind === "sum" ? "copy" : modelData.kind === "web" ? modelData.value || "" : ready === null ? "" : ready ? "ready" : "stopped"
                     onClicked: root.choose(modelData)
-                    Icon { id: thumb; visible: !!row.modelData.clip && !!row.modelData.clip.image; x: 8; y: 3; width: parent.width - 40; height: 54; fillMode: Image.PreserveAspectFit; horizontalAlignment: Image.AlignLeft; sourceSize.height: 108; asynchronous: true; source: visible ? "file://" + row.modelData.clip.image : "" }
-                    Glyph { visible: row.modelData.kind === "clip"; anchors { right: parent.right; verticalCenter: parent.verticalCenter } implicitWidth: 26; size: 10; glyph: "\uf00d"; idle: "#55555e"; onClicked: root.clipForget(row.modelData.clip) }
+
                     Rectangle { z: -1; anchors.fill: parent; visible: row.index === root.choice; color: "#1b1b20"; Rectangle { width: 2; height: parent.height; color: root.accent } }
                 }
             }
 
-            // Keyboard shortcuts, read from the running configuration
-            Line { visible: root.page === "keys"; Layout.fillWidth: true; glyph: "\uf053"; text: "Keyboard shortcuts"; onClicked: root.page = "" }
-            ListView {
-                visible: root.page === "keys"
-                Layout.fillHeight: true; Layout.fillWidth: true
-                clip: true; boundsBehavior: Flickable.StopAtBounds
-                model: visible ? root.shortcuts : []
-                delegate: Item {
-                    required property var modelData
-                    width: ListView.view.width; height: 24
-                    Text { anchors { left: parent.left; right: combo.left; leftMargin: 8; rightMargin: 6; verticalCenter: parent.verticalCenter } text: parent.modelData.text; elide: Text.ElideRight; font.pixelSize: 11; color: "#c4c4cc" }
-                    Text { id: combo; anchors { right: parent.right; rightMargin: 8; verticalCenter: parent.verticalCenter } text: parent.modelData.keys; font.pixelSize: 11; color: "#8b8b94" }
+            // Floating pages: cards at the bottom, apart from the list.
+            ColumnLayout {
+                visible: root.floats.length > 0 && !root.choosing
+                Layout.fillWidth: true; Layout.topMargin: 2; Layout.bottomMargin: 2; spacing: 0
+                Repeater {
+                    model: ScriptModel { values: root.floats; objectProp: "key" }
+                    delegate: FloatRow {
+                        id: floatRow
+                        required property var modelData
+                        Layout.fillWidth: true
+                        item: modelData; expanded: root.expanded; pictured: root.pictured; mark: root.numbers && (modelData.key === root.lastFloat || root.floats.length === 1) ? "O" : ""
+                        picture: modelData.kind === "tab" ? root.favicon(modelData.icon) : root.iconFor(modelData.app)
+                        onToggled: modelData.shown ? root.hideFloat(modelData) : root.showFloat(modelData)
+                        onKept: root.keepFloat(modelData)
+                        onSettled: root.floatBack(modelData)
+                        onClosed: root.close(modelData)
+                        onMenu: root.openMenu(modelData, floatRow)
+                    }
                 }
             }
-
-            // Every notification that was not removed
-            RowLayout {
-                visible: root.page === "notes"; Layout.fillWidth: true; spacing: 0
-                Line { Layout.fillWidth: true; glyph: "\uf053"; text: root.notes.length ? "Notifications" : "No notifications"; onClicked: root.page = "" }
-                Glyph { glyph: root.quiet ? "\uf1f6" : "\uf0f3"; on: root.quiet; tip: root.quiet ? "Do not disturb: on" : "Do not disturb"; onClicked: root.quiet = !root.quiet }
-                Glyph { glyph: "\uf1f8"; enabled: root.notes.length > 0; tip: "Clear all"; onClicked: { root.notes.slice().forEach(n => n.dismiss()); root.page = "" } }
-            }
-            ListView {
-                visible: root.page === "notes"
-                Layout.fillHeight: true; Layout.fillWidth: true
-                clip: true; boundsBehavior: Flickable.StopAtBounds; spacing: 1
-                model: ScriptModel { values: root.page === "notes" ? root.notes.slice().reverse() : [] }
-                delegate: Note { required property var modelData; width: ListView.view.width; entry: modelData; lines: 8; onOpened: root.openNote(modelData) }
-            }
-            // New ones take their place at the bottom of the bar for a few seconds; the pointer holds them.
-            Repeater {
-                model: ScriptModel { values: root.expanded && root.page !== "notes" ? root.freshNotes.slice(0, 3) : [] }
-                delegate: Note {
-                    id: fresh
-                    required property var modelData
-                    Layout.fillWidth: true; Layout.bottomMargin: 1
-                    entry: modelData
-                    onOpened: root.openNote(modelData)
-                    readonly property string words: modelData.summary + modelData.body
-                    onWordsChanged: if (life.running) life.restart()
-                    Timer { id: life; interval: 8000; running: !fresh.containsMouse && fresh.modelData.urgency !== NotificationUrgency.Critical; onTriggered: root.settleNote(fresh.modelData) }
+            // Notifications have their own place at the bottom, and take none when there are none. A new one
+            // is unfolded for a few seconds (the pointer holds it), then stays as one line until it is removed.
+            ColumnLayout {
+                id: zone
+                readonly property var entries: !root.expanded || root.page === "notes" ? [] : root.page === "" ? root.notes.slice().reverse().slice(0, 3) : root.freshNotes.slice(0, 3)
+                visible: entries.length > 0
+                Layout.fillWidth: true; spacing: 1
+                MouseArea {
+                    id: zoneHead
+                    visible: root.page === ""; Layout.fillWidth: true; implicitHeight: 24; hoverEnabled: true
+                    onClicked: root.show("notes")
+                    Text { anchors { fill: parent; leftMargin: 8 } verticalAlignment: Text.AlignVCenter; text: "Notifications" + (root.notes.length > 3 ? " · " + root.notes.length : ""); color: zoneHead.containsMouse ? "#ffffff" : "#6b6b75"; font.pixelSize: 11 }
+                    Glyph { anchors.right: parent.right; implicitWidth: 30; implicitHeight: 24; size: 11; glyph: "\uf1f8"; idle: "#6b6b75"; onClicked: root.notes.slice().forEach(n => n.dismiss()) }
+                }
+                Repeater {
+                    model: ScriptModel { values: zone.entries }
+                    delegate: Note {
+                        id: fresh
+                        required property var modelData
+                        Layout.fillWidth: true
+                        entry: modelData; age: root.age(modelData); small: !root.fresh.includes(modelData.id)
+                        onOpened: root.openNote(modelData)
+                        readonly property string text: modelData.summary + modelData.body
+                        onTextChanged: if (life.running) life.restart()
+                        Timer { id: life; interval: 8000; running: !fresh.small && !fresh.containsMouse && fresh.modelData.urgency !== NotificationUrgency.Critical; onTriggered: root.settleNote(fresh.modelData) }
+                    }
                 }
             }
-            // Drawer: opens above the last lines, the open pages stay visible.
+            // The panel: as high as it needs, the open pages stay visible above it.
             Flickable {
-                visible: root.expanded && root.drawer
+                id: sheet
+                readonly property bool whole: root.page === "settings" || root.page === "battery"
+                visible: root.expanded && root.page !== ""
                 Layout.fillWidth: true
-                Layout.preferredHeight: Math.min(contentHeight, panel.height * .62)
-                clip: true; boundsBehavior: Flickable.StopAtBounds
-                contentHeight: settings.implicitHeight
-                Rectangle { width: parent.width; height: parent.height; color: root.raised }
-                ColumnLayout {
-                    id: settings
-                    width: parent.width; spacing: 0
-
-                    // Rare settings, above the usual ones so that nothing moves under the pointer.
+                Layout.preferredHeight: Math.min(sheetPage.item ? sheetPage.item.implicitHeight : 0, Math.round(panel.height * .76))
+                clip: true; boundsBehavior: Flickable.StopAtBounds; interactive: contentHeight > height
+                contentHeight: whole ? sheetPage.implicitHeight : height
+                Rectangle { width: sheet.width; height: sheet.contentHeight; color: root.raised; Rectangle { width: parent.width; height: 1; color: "#33333c" } }
+                Loader {
+                    id: sheetPage
+                    active: sheet.visible
+                    width: sheet.width; height: sheet.whole ? implicitHeight : sheet.height
+                    sourceComponent: ({settings: settingsPage, battery: batteryPage, clipboard: clipsPage, notes: notesPage, clock: clockPage, wifi: wifiPage, bluetooth: bluetoothPage, keys: keysPage})[root.page] || null
+                }
+                Component { id: wifiPage; Wifi { sub: root.cameFrom !== ""; onBack: root.show("settings"); onClosed: root.leavePage(); onTyping: on => root.typing(on); onMenu: (actions, source) => root.openMenu({actions: actions}, source); onAdvanced: { root.leavePage(); root.terminal(["-T", "Wi-Fi", "nmtui"]) } } }
+                Component { id: bluetoothPage; Devices { sub: root.cameFrom !== ""; onBack: root.show("settings"); onClosed: root.leavePage(); onMenu: (actions, source) => root.openMenu({actions: actions}, source); onAdvanced: { root.leavePage(); root.run(["blueman-manager"]) } } }
+                Component { id: clockPage; Dates { format: root.clockFormat; write: root.clockWrite; onClosed: root.leavePage(); onTyping: on => root.typing(on); onChosen: format => root.setClock(format) } }
+                Component { id: batteryPage; Power { battery: root.battery; unplugged: root.unplugged; onClosed: root.leavePage() } }
+                Component { id: clipsPage; Clips { clips: root.clips; onClosed: root.leavePage(); onChosen: clip => root.clipPaste(clip); onForgotten: clip => root.clipForget(clip); onCleared: { root.clips = []; root.run([root.clipTool, "clear"]); root.leavePage() } } }
+                // Every notification that was not removed
+                Component {
+                    id: notesPage
                     ColumnLayout {
-                        visible: root.more
-                        Layout.fillWidth: true; spacing: 0
-                        Line { Layout.fillWidth: true; glyph: "\uf0ac"; text: "Chrome"; on: root.online; value: root.online ? "ready" : "start"; onClicked: if (!root.online) root.startChrome("") }
-                        Line { visible: root.personal; Layout.fillWidth: true; glyph: "\uf120"; text: "Terminal"; on: root.terminalReady; value: root.terminalReady ? "ready" : "start"; onClicked: if (!root.terminalReady) { terminalPoll.restart = true; terminalPoll.running = true } }
-                        Level { Layout.fillWidth: true; glyph: "\uf186"; unit: " K"; from: 2000; to: 6500; value: root.kelvin; onTapped: root.night(root.kelvin === 6500 ? 3000 : 6500); onSettled: v => root.night(v > 6400 ? 6500 : Math.round(v / 100) * 100) }
-                        Repeater { model: root.actions.filter(a => !a.tile); delegate: Line { required property var modelData; Layout.fillWidth: true; glyph: modelData.glyph; text: modelData.text; onClicked: root.act(modelData) } }
-                        Field { id: groupName; Layout.fillWidth: true; Layout.preferredHeight: 28; hint: "Save open pages as…"; onActiveFocusChanged: root.editing = activeFocus; onAccepted: { if (text.trim()) root.setting("save_workspace", {name: text}); text = ""; focus = false } Keys.onEscapePressed: { text = ""; focus = false } }
+                        spacing: 0
+                        Head {
+                            text: root.notes.length ? "Notifications" : "No notifications"; onClosed: root.leavePage()
+                            Glyph { implicitWidth: 32; implicitHeight: 32; glyph: root.quiet ? "\uf1f6" : "\uf0f3"; on: root.quiet; onClicked: root.quiet = !root.quiet }
+                            Glyph { implicitWidth: 32; implicitHeight: 32; visible: root.notes.length > 0; glyph: "\uf1f8"; onClicked: { root.notes.slice().forEach(n => n.dismiss()); root.leavePage() } }
+                        }
+                        ListView {
+                            Layout.fillHeight: true; Layout.fillWidth: true; Layout.preferredHeight: contentHeight
+                            clip: true; boundsBehavior: Flickable.StopAtBounds; spacing: 1
+                            model: ScriptModel { values: root.notes.slice().reverse() }
+                            delegate: Note { required property var modelData; width: ListView.view.width; entry: modelData; age: root.age(modelData); lines: 8; onOpened: root.openNote(modelData) }
+                        }
+                    }
+                }
+                // Keyboard shortcuts, read from the running configuration
+                Component {
+                    id: keysPage
+                    ColumnLayout {
+                        spacing: 0
+                        Head { text: "Keyboard shortcuts"; sub: root.cameFrom !== ""; onBack: root.show("settings"); onClosed: root.leavePage() }
+                        ListView {
+                            Layout.fillHeight: true; Layout.fillWidth: true; Layout.preferredHeight: contentHeight
+                            clip: true; boundsBehavior: Flickable.StopAtBounds
+                            model: root.shortcuts
+                            delegate: Item {
+                                required property var modelData
+                                width: ListView.view.width; height: 24
+                                Text { anchors { left: parent.left; right: combo.left; leftMargin: 8; rightMargin: 6; verticalCenter: parent.verticalCenter } text: parent.modelData.text; elide: Text.ElideRight; font.pixelSize: 11; color: "#c4c4cc" }
+                                Text { id: combo; anchors { right: parent.right; rightMargin: 8; verticalCenter: parent.verticalCenter } text: parent.modelData.keys; font.pixelSize: 11; color: "#8b8b94" }
+                            }
+                        }
+                    }
+                }
+                Component {
+                    id: settingsPage
+                    ColumnLayout {
+                        id: settings
+                        spacing: 0
+                        component Tiles: RowLayout {
+                            property string group
+                            Layout.fillWidth: true; spacing: 0
+                            Repeater {
+                                model: root.actions.filter(a => a.group === group)
+                                delegate: Tile {
+                                    required property var modelData
+                                    readonly property bool asked: !!modelData.power && root.pendingPower === modelData.id
+                                    Layout.fillWidth: true; Layout.preferredWidth: 1; implicitHeight: 46
+                                    glyph: modelData.glyph; on: !!modelData.on
+                                    warn: asked; text: asked ? "Sure?" : modelData.tile
+                                    onClicked: root.act(modelData)
+                                }
+                            }
+                        }
+                        Head { text: "Settings"; onClosed: root.leavePage()
+                            Glyph { implicitWidth: 32; implicitHeight: 32; glyph: "\uf11c"; onClicked: root.show("keys") }
+                            Glyph { implicitWidth: 32; implicitHeight: 32; size: 13; glyph: "\uf100"; onClicked: { root.leavePage(); root.toggle() } }
+                        }
+                        // Only there when something is stopped and needs a hand.
+                        Line { visible: !root.online; Layout.fillWidth: true; glyph: "\uf0ac"; text: "Chrome"; value: "start"; onClicked: root.startChrome("") }
+                        Line { visible: root.personal && !root.terminalReady; Layout.fillWidth: true; glyph: "\uf120"; text: "Terminal"; value: "start"; onClicked: { terminalPoll.restart = true; terminalPoll.running = true } }
+                        Line { visible: root.personal && root.status.drive === false; Layout.fillWidth: true; glyph: "\uf0c2"; text: "Google Drive"; value: "start"; onClicked: root.run(["systemctl", "--user", "restart", "rclone-drive.service"]) }
                         Repeater {
                             model: root.workspaces
                             delegate: RowLayout {
@@ -853,136 +1475,137 @@ onPageChanged: if (page === "keys") hypr.ask("j/binds", text => { try { shortcut
                                 Glyph { glyph: "\uf00d"; idle: "#55555e"; onClicked: root.setting("delete_workspace", {name: group.modelData.name}) }
                             }
                         }
-                    }
-                    Line { Layout.fillWidth: true; implicitHeight: 24; glyph: root.more ? "\uf078" : "\uf077"; text: root.more ? "Less" : "More"; onClicked: root.more = !root.more }
-
-                    Repeater {
-                        model: root.screens
-                        delegate: ColumnLayout {
-                            id: zoomRow
-                            required property var modelData
-                            Layout.fillWidth: true; spacing: 0
-                            function apply(percent) { zoomSet.command = ["vanta-zoom", "set", String(percent), modelData.name]; zoomSet.running = true }
-                            Caption { text: "Screen zoom" + (root.screens.length > 1 ? " · " + zoomRow.modelData.name : "") }
-                            RowLayout {
+                        Tiles { visible: root.personal; group: "link" }
+                        Tiles { visible: root.personal; group: "take" }
+                        Loader { active: root.personal; visible: active; Layout.fillWidth: true; sourceComponent: Sound { onTyping: on => root.typing(on) } }
+                        Caption { visible: !!root.keyLight; text: "Keyboard light" }
+                        // Two or three levels are choices, more of them a strip.
+                        RowLayout {
+                            visible: !!root.keyLight && root.keyLight.max <= 4; Layout.fillWidth: true; spacing: 0
+                            Repeater {
+                                model: root.keyLight && root.keyLight.max <= 4 ? root.keyLight.max + 1 : 0
+                                delegate: Line { required property int index; Layout.fillWidth: true; Layout.preferredWidth: 1; centered: true; text: index === 0 ? "Off" : root.keyLight.max === 1 ? "On" : index === root.keyLight.max ? "Full" : root.keyLight.max === 2 ? "Low" : String(index); on: root.keyLight.value === index; onClicked: root.setKeyLight(index) }
+                            }
+                        }
+                        Level { visible: !!root.keyLight && root.keyLight.max > 4; Layout.fillWidth: true; glyph: "\uf11c"; from: 0; onTyping: on => root.typing(on); value: root.keyLight ? root.keyLight.value / root.keyLight.max * 100 : 0; onTapped: root.setKeyLight(root.keyLight.value ? 0 : root.keyLight.max); onSettled: v => root.setKeyLight(Math.round(v / 100 * root.keyLight.max)) }
+                        Caption { text: "Night light" }
+                        Level { Layout.fillWidth: true; glyph: "\uf186"; unit: " K"; from: 2000; to: 6500; step: 100; fine: 50; onTyping: on => root.typing(on); value: root.kelvin; onTapped: root.night(root.kelvin === 6500 ? 3000 : 6500); onSettled: v => root.night(v > 6400 ? 6500 : Math.round(v / 50) * 50) }
+                        Repeater {
+                            model: root.screens
+                            delegate: ColumnLayout {
+                                id: zoomRow
+                                required property var modelData
                                 Layout.fillWidth: true; spacing: 0
-                                Glyph { implicitWidth: 24; implicitHeight: 26; Layout.alignment: Qt.AlignTop; size: 10; glyph: "\uf068"; onClicked: zoomBar.step(-5) }
-                                ZoomBar { id: zoomBar; Layout.fillWidth: true; value: zoomRow.modelData.percent; onPicked: percent => zoomRow.apply(percent) }
-                                Glyph { implicitWidth: 24; implicitHeight: 26; Layout.alignment: Qt.AlignTop; size: 10; glyph: "\u002b"; onClicked: zoomBar.step(5) }
-                                // The value can also be typed.
-                                Field {
-                                    id: zoomText
-                                    Layout.preferredWidth: 46; Layout.preferredHeight: 26; Layout.alignment: Qt.AlignTop
-                                    leftPadding: 4; rightPadding: 4; horizontalAlignment: TextInput.AlignHCenter
-                                    readonly property string shown: zoomBar.wanted + " %"
-                                    onShownChanged: if (!activeFocus) text = shown
-                                    Component.onCompleted: text = shown
-                                    onActiveFocusChanged: { if (activeFocus) { root.editing = true; text = String(zoomBar.wanted); selectAll() } else text = shown }
-                                    onAccepted: { const v = parseInt(text); focus = false; root.endEdit(); if (v) zoomRow.apply(Math.max(50, Math.min(250, v))) }
-                                    Keys.onEscapePressed: { focus = false; root.endEdit() }
+                                function apply(percent) { zoomSet.command = ["vanta-zoom", "set", String(percent), modelData.name]; zoomSet.running = true }
+                                Caption { text: "Screen zoom" + (root.screens.length > 1 ? " · " + zoomRow.modelData.name : "") }
+                                RowLayout {
+                                    Layout.fillWidth: true; spacing: 0
+                                    Glyph { implicitWidth: 24; implicitHeight: 26; Layout.alignment: Qt.AlignTop; size: 10; glyph: "\uf068"; onClicked: zoomBar.step(-5) }
+                                    ZoomBar { id: zoomBar; Layout.fillWidth: true; value: zoomRow.modelData.percent; onPicked: percent => zoomRow.apply(percent) }
+                                    Glyph { implicitWidth: 24; implicitHeight: 26; Layout.alignment: Qt.AlignTop; size: 10; glyph: "\u002b"; onClicked: zoomBar.step(5) }
+                                    // The value can also be typed.
+                                    Field {
+                                        id: zoomText
+                                    property bool loose: true
+                                        Layout.preferredWidth: 46; Layout.preferredHeight: 26; Layout.alignment: Qt.AlignTop
+                                        leftPadding: 4; rightPadding: 4; horizontalAlignment: TextInput.AlignHCenter
+                                        readonly property string shown: zoomBar.wanted + " %"
+                                        onShownChanged: if (!activeFocus) text = shown
+                                        Component.onCompleted: text = shown
+                                        onActiveFocusChanged: { if (activeFocus) { root.editing = true; text = String(zoomBar.wanted); selectAll() } else text = shown }
+                                        onAccepted: { const v = parseInt(text); focus = false; root.typing(false); if (v) zoomRow.apply(Math.max(50, Math.min(250, v))) }
+                                        Keys.onEscapePressed: { focus = false; root.typing(false) }
+                                    }
                                 }
                             }
                         }
-                    }
-
-                    RowLayout {
-                        visible: root.personal; Layout.fillWidth: true; Layout.topMargin: 4; spacing: 0
-                        Repeater {
-                            model: [["Quiet", PowerProfile.PowerSaver], ["Balanced", PowerProfile.Balanced], ["Fast", PowerProfile.Performance]]
-                            delegate: Line { required property var modelData; Layout.fillWidth: true; Layout.preferredWidth: 1; centered: true; text: modelData[0]; on: PowerProfiles.profile === modelData[1]; onClicked: PowerProfiles.profile = modelData[1] }
-                        }
-                    }
-
-                    GridLayout {
-                        Layout.fillWidth: true; Layout.bottomMargin: 4
-                        columns: 4; rowSpacing: 0; columnSpacing: 0; uniformCellWidths: true
-                        Repeater {
-                            model: root.actions.filter(a => a.tile)
-                            delegate: Tile {
-                                required property var modelData
-                                readonly property bool asked: !!modelData.power && root.pendingPower === modelData.id
-                                Layout.fillWidth: true
-                                glyph: modelData.glyph; on: !!modelData.on; tip: modelData.tip || modelData.text
-                                warn: asked; text: asked ? "Sure?" : modelData.tile
-                                onClicked: root.act(modelData)
-                            }
-                        }
+                        // With a battery they are on its panel.
+                        Caption { visible: root.personal && !root.hasBattery; text: "Power" }
+                        Modes { visible: root.personal && !root.hasBattery }
+                        Tiles { visible: root.personal; Layout.topMargin: 4; group: "power" }
                     }
                 }
             }
+            // A page was closed: one click brings it back.
+            Line {
+                visible: root.expanded && root.closed.length > 0; Layout.fillWidth: true; implicitHeight: 26
+                glyph: "\uf2ea"; text: root.closed.length ? root.closed[root.closed.length - 1].title : ""; value: "undo"
+                onClicked: root.undoClose()
+                Rectangle { z: -1; anchors.fill: parent; color: "#17171c" }
+            }
+            Loader {
+                active: root.personal; visible: root.expanded && !!item && item.shown.length > 0; Layout.fillWidth: true
+                sourceComponent: Media { onOpened: player => root.openPlayer(player) }
+            }
             // Always there: brightness and sound
-            RowLayout {
+            ColumnLayout {
                 visible: root.expanded && root.personal
-                Layout.fillWidth: true; spacing: 1
-                Level { visible: root.brightness >= 0; Layout.fillWidth: true; Layout.preferredWidth: 1; implicitHeight: 26; glyph: root.kelvin === 6500 ? "\uf185" : "\uf186"; onTapped: root.night(root.kelvin === 6500 ? 3000 : 6500); from: 5; value: Math.max(5, root.brightness); onPicked: v => root.run(["brightnessctl", "-q", "-c", "backlight", "set", v + "%"]) }
+                Layout.fillWidth: true; Layout.topMargin: 2; spacing: 0
+                Level { visible: root.brightness >= 0; Layout.fillWidth: true; glyph: root.kelvin === 6500 ? "\uf185" : "\uf186"; onTapped: root.night(root.kelvin === 6500 ? 3000 : 6500); value: Math.max(1, root.brightness); onTyping: on => root.typing(on); onPicked: v => root.setLight(v) }
                 Level {
                     readonly property var audio: root.sink ? root.sink.audio : null
-                    visible: !!audio; Layout.fillWidth: true; Layout.preferredWidth: 1; implicitHeight: 26
-                    glyph: audio && audio.muted ? "\uf026" : "\uf028"; off: !!audio && audio.muted; value: audio ? audio.volume * 100 : 0
+                    visible: !!audio; Layout.fillWidth: true
+                    glyph: !audio || audio.muted ? "\uf6a9" : audio.volume < .34 ? "\uf026" : audio.volume < .67 ? "\uf027" : "\uf028"; off: !!audio && audio.muted; value: audio ? audio.volume * 100 : 0
+                    onTyping: on => root.typing(on)
                     onTapped: audio.muted = !audio.muted
                     onPicked: v => { audio.muted = false; audio.volume = v / 100 }
                 }
             }
-            // Date and time editor
-            ColumnLayout {
-                visible: root.expanded && root.clockOpen
-                Layout.fillWidth: true; spacing: 0
-                component Pick: RowLayout {
-                    id: pick
-                    property string name
-                    property var options
-                    Layout.fillWidth: true; spacing: 0
-                    Repeater { model: pick.options; delegate: Line { required property var modelData; Layout.fillWidth: true; Layout.preferredWidth: 1; implicitHeight: 24; centered: true; text: modelData[0]; on: root.clockParts[pick.name] === modelData[1]; onClicked: root.clockPart(pick.name, modelData[1]) } }
-                }
-                Pick { name: "day"; options: [["No day", ""], ["Tue", "ddd"], ["Tuesday", "dddd"]] }
-                Pick { name: "date"; options: [["No date", ""], ["23/12", "dd/MM"], ["23 Dec", "d MMM"], ["Long", "d MMMM"]] }
-                Pick { name: "year"; options: [["No year", false], ["Year", true]] }
-                Pick { name: "seconds"; options: [["No seconds", false], ["Seconds", true]] }
-                Pick { name: "half"; options: [["24 h", false], ["12 h", true]] }
-                Field {
-                    Layout.fillWidth: true; Layout.preferredHeight: 26; text: root.clockFormat
-                    onActiveFocusChanged: { root.editing = activeFocus; if (!activeFocus) text = Qt.binding(() => root.clockFormat) }
-                    onAccepted: { root.setClock(text.trim() || "HH:mm", root.dayNames); root.endEdit() }
-                    Keys.onEscapePressed: root.endEdit()
-                }
-                Field {
-                    Layout.fillWidth: true; Layout.preferredHeight: 26; Layout.topMargin: 1; hint: "Own day names: Mon, Tue, Wed…"; text: root.dayNames.join(", ")
-                    onActiveFocusChanged: { root.editing = activeFocus; if (!activeFocus) text = Qt.binding(() => root.dayNames.join(", ")) }
-                    onAccepted: { root.setClock(root.clockFormat, Logic.sevenNames(text)); root.endEdit() }
-                    Keys.onEscapePressed: root.endEdit()
-                }
-            }
-            // Date, state and tools: one line, or two when the date is long
+            // Date, state and tools, always on one line: the date gives up its last words when room is short.
             GridLayout {
                 id: foot
-                readonly property int tools: 2 + (moon.visible ? 1 : 0) + (bell.visible ? 1 : 0) + (root.personal ? 1 : 0)
-                readonly property bool tall: root.expanded && dateText.implicitWidth + (charge.visible ? charge.contentWidth + 10 : 0) + 26 * tools > root.barWidth
+                readonly property int tool: 24
+                readonly property real room: root.barWidth - 6 - (root.hasBattery ? chargeHit.implicitWidth : 0) - tool * (1 + (moon.visible ? 1 : 0) + (root.personal ? 2 : 0))
                 Layout.fillWidth: true
-                // On two lines the tools share the whole width.
-                columns: tall ? tools : root.expanded ? tools + 3 : 1
-                uniformCellWidths: tall
+                columns: root.expanded ? 8 : 1
+                FontMetrics { id: dateSize; font.pixelSize: 12 }
                 rowSpacing: 0; columnSpacing: 0
                 Text {
                     id: dateText
-                    Layout.preferredHeight: !root.expanded ? 18 : foot.tall ? 24 : 28; Layout.fillWidth: !root.expanded || foot.tall; Layout.columnSpan: foot.tall ? foot.tools - (root.hasBattery ? 1 : 0) : 1
-                    leftPadding: root.expanded ? 8 : 0; horizontalAlignment: root.expanded ? Text.AlignLeft : Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 9
-                    text: root.expanded ? root.clockText : Qt.formatDateTime(clock.date, "HH:mm"); textFormat: Text.PlainText
-                    color: dateHit.containsMouse || root.clockOpen ? "#ffffff" : root.ink; font { pixelSize: root.expanded ? 12 : 10; features: ({tnum: 1}) }
-                    MouseArea { id: dateHit; anchors.fill: parent; hoverEnabled: true; onContainsMouseChanged: containsMouse && !root.expanded ? Tip.show(root.clockText, dateHit) : Tip.hide(dateHit); onClicked: { if (!root.expanded) { root.expanded = true; root.clockOpen = true } else root.clockOpen = !root.clockOpen } }
+                    Layout.preferredHeight: root.expanded ? 28 : 18; Layout.fillWidth: true; Layout.minimumWidth: 0
+                    leftPadding: root.expanded ? 4 : 0; horizontalAlignment: root.expanded ? Text.AlignLeft : Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight
+                    text: root.expanded ? Logic.shorter(root.clockText, foot.room, t => dateSize.advanceWidth(t)) : Qt.formatDateTime(clock.date, "HH:mm"); textFormat: Text.PlainText
+                    color: dateHit.containsMouse || root.page === "clock" ? "#ffffff" : root.ink; font { pixelSize: root.expanded ? 12 : 10; features: ({tnum: 1}) }
+                    MouseArea { id: dateHit; anchors.fill: parent; hoverEnabled: true; onClicked: root.show("clock") }
                 }
-                Text { id: charge; visible: root.hasBattery; Layout.preferredHeight: root.expanded ? 24 : 18; Layout.fillWidth: !root.expanded || foot.tall; leftPadding: root.expanded ? 10 : 0; rightPadding: foot.tall ? 8 : 0; horizontalAlignment: foot.tall ? Text.AlignRight : Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; text: root.hasBattery ? Math.round(root.battery.percentage * 100) + (root.expanded ? " %" : "") : ""; color: root.hasBattery && UPower.onBattery && root.battery.percentage < .15 ? "#ffffff" : root.dim; font.pixelSize: root.expanded ? 12 : 10 }
-                Item { visible: root.expanded && !foot.tall; Layout.fillWidth: true; Layout.columnSpan: root.hasBattery ? 1 : 2; implicitHeight: 26 }
+                MouseArea {
+                    id: chargeHit
+                    readonly property color ink: root.page === "battery" || containsMouse || root.unplugged && root.charge <= 15 ? "#ffffff" : "#8b8b94"
+                    visible: root.hasBattery; hoverEnabled: true
+                    Layout.preferredHeight: root.expanded ? 28 : 18; Layout.fillWidth: !root.expanded; implicitWidth: chargeRow.implicitWidth + 8
+                    onClicked: root.show("battery")
+                    Row {
+                        id: chargeRow
+                        anchors.centerIn: parent
+                        spacing: 2
+                        // Held at its limit, the plug alone says it all.
+                        Text { visible: root.powerState === "held"; anchors.verticalCenter: parent.verticalCenter; text: "\uf1e6"; color: "#d4d4da"; font { family: "Font Awesome 6 Free"; styleName: "Solid"; weight: Font.Black; pixelSize: 12 } }
+                        // The level is the picture, the number is written on it.
+                        Item {
+                            visible: root.powerState !== "held"; anchors.verticalCenter: parent.verticalCenter; width: 25; height: 13
+                            Rectangle { width: 23; height: 13; color: "transparent"; border { width: 1; color: chargeHit.ink } }
+                            Rectangle { x: 23; y: 4; width: 2; height: 5; color: chargeHit.ink }
+                            Rectangle { x: 2; y: 2; height: 9; width: Math.max(1, Math.round(19 * Math.min(100, root.charge) / 100)); color: "#4a4a53" }
+                            Row {
+                                x: Math.round((23 - width) / 2); height: 13; spacing: 1
+                                Text { visible: root.powerState === "charging"; height: 13; verticalAlignment: Text.AlignVCenter; text: "\uf0e7"; color: "#ffffff"; font { family: "Font Awesome 6 Free"; styleName: "Solid"; weight: Font.Black; pixelSize: 7 } }
+                                Text { height: 13; verticalAlignment: Text.AlignVCenter; text: root.charge; color: "#ffffff"; font { pixelSize: 9; weight: Font.Bold; features: ({tnum: 1}) } }
+                            }
+                        }
+                    }
+                }
                 Glyph {
                     id: bell
-                    visible: root.expanded ? root.notes.length > 0 || root.quiet || root.page === "notes" : root.notes.length > 0
-                    Layout.fillWidth: !root.expanded || foot.tall; implicitWidth: 26
-                    glyph: root.quiet ? "\uf1f6" : "\uf0f3"; badge: root.notes.length || ""; tip: "Notifications"; on: root.page === "notes"; onClicked: root.show("notes")
+                    visible: root.personal
+                    Layout.fillWidth: !root.expanded; implicitWidth: foot.tool
+                    glyph: root.quiet ? "\uf1f6" : "\uf0f3"; badge: root.notes.length || ""; on: root.page === "notes" || root.notes.length > 0; onClicked: root.show("notes")
                 }
-                Glyph { visible: root.expanded && root.personal; Layout.fillWidth: foot.tall; implicitWidth: 26; glyph: "\uf0ea"; tip: "Clipboard"; on: root.clipping; onClicked: root.clipOpen() }
+                Glyph { visible: root.expanded && root.personal; implicitWidth: foot.tool; glyph: "\uf0ea"; on: root.page === "clipboard"; onClicked: root.show("clipboard") }
                 // Unfolded, the brightness icon is the switch.
-                Glyph { id: moon; visible: !root.expanded || !root.personal || root.brightness < 0; Layout.fillWidth: !root.expanded || foot.tall; implicitWidth: 26; glyph: "\uf186"; tip: "Night light"; on: root.kelvin !== 6500; onClicked: root.night(root.kelvin === 6500 ? 3000 : 6500) }
-                Glyph { Layout.fillWidth: !root.expanded || foot.tall; implicitWidth: 26; glyph: root.drawer && root.expanded ? "\uf078" : "\uf077"; tip: "Settings"; on: root.drawer && root.expanded; onClicked: root.toggleDrawer() }
-                Glyph { Layout.fillWidth: !root.expanded || foot.tall; implicitWidth: 26; glyph: root.expanded ? "\uf100" : "\uf101"; tip: root.expanded ? "Fold the bar" : "Unfold the bar"; onClicked: root.toggle() }
+                Glyph { id: moon; visible: !root.expanded || !root.personal || root.brightness < 0; Layout.fillWidth: !root.expanded; implicitWidth: foot.tool; glyph: "\uf186"; on: root.kelvin !== 6500; onClicked: root.night(root.kelvin === 6500 ? 3000 : 6500) }
+                Glyph { Layout.fillWidth: !root.expanded; implicitWidth: foot.tool; glyph: "\uf1de"; on: root.page === "settings"; onClicked: root.show("settings") }
+                // Folding is in the settings; unfolding has to be here.
+                Glyph { visible: !root.expanded; Layout.fillWidth: true; glyph: "\uf101"; onClicked: root.toggle() }
             }
         }
         // Edge of the bar: drag to resize, normal size at 240, all the way left to fold it.
@@ -998,15 +1621,6 @@ onPageChanged: if (page === "keys") hypr.ask("j/binds", text => { try { shortcut
             Timer { id: edgeRate; interval: 33; onTriggered: root.sizeBar(edge.wanted) }
         }
     }
-    PopupWindow {
-        visible: Tip.text !== ""
-        anchor { window: panel; rect.x: panel.width; rect.y: Tip.at }
-        implicitWidth: tipText.implicitWidth + 16; implicitHeight: 24
-        color: "#17171b"
-        mask: Region {}
-        Text { id: tipText; anchors.centerIn: parent; text: Tip.text; color: root.ink; font.pixelSize: 12 }
-    }
-
     // ---- Dividers between panes, and the shield above Chrome ---------------------------
     readonly property var dividers: Logic.dividers(windows)
     readonly property var screenOf: { const w = focused; return w && Quickshell.screens.find(s => w.at[0] >= s.x && w.at[0] < s.x + s.width && w.at[1] >= s.y && w.at[1] < s.y + s.height) || Quickshell.screens[0] }
@@ -1095,6 +1709,71 @@ onPageChanged: if (page === "keys") hypr.ask("j/binds", text => { try { shortcut
             }
         }
     }
+    // Frame of a floating page: the bar on top moves it, the other edges resize it, a double click puts it back.
+    readonly property var frames: focused && focused.fullscreen > 0 ? [] : windows.filter(c => Logic.hovering(c) && !/^special/.test(c.workspace.name) && (c.pinned || focused && c.workspace.id === focused.workspace.id))
+    Variants {
+        model: [0, 1, 2]
+        PanelWindow {
+            id: frame
+            required property int modelData
+            readonly property var win: root.frames[modelData] || null
+            readonly property var box: !win ? {x: 0, y: 0, w: 1, h: 1} : root.grab && root.grab.address === win.address ? root.grab.now : {x: win.at[0], y: win.at[1], w: win.size[0], h: win.size[1]}
+            readonly property bool held: !!root.grab && !!win && root.grab.address === win.address
+            visible: !!win
+            screen: root.screenOf
+            anchors { left: true; top: true }
+            readonly property int rim: 8
+            margins { left: box.x - rim - screen.x; top: box.y - rim - screen.y }
+            implicitWidth: box.w + rim * 2; implicitHeight: box.h + rim * 2
+            exclusionMode: ExclusionMode.Ignore
+            color: "transparent"
+            // The first pixels of the page are kept too: Chrome shows its "exit full screen" button when they are touched.
+            mask: Region { width: frame.width; height: frame.height; Region { x: frame.rim; y: frame.rim + 4; width: frame.box.w; height: frame.box.h - 4; intersection: Intersection.Subtract } }
+            WlrLayershell.layer: WlrLayer.Top
+            WlrLayershell.namespace: "vanta-float"
+            WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+            property bool lit: false
+            Rectangle { anchors.fill: parent; color: "transparent"; border { width: frame.rim; color: frame.held || frame.lit ? "#55555e" : "#2b2b33" } }
+            Rectangle { anchors.fill: parent; color: "transparent"; border { width: 1; color: frame.held || frame.lit ? "#ffffff" : "#6b6b75" } }
+            component Edge: MouseArea {
+                property string mode: "move"
+                hoverEnabled: true; preventStealing: true
+                onContainsMouseChanged: frame.lit = containsMouse
+                onPressed: root.grabStart(frame.win.address, mode)
+                onReleased: root.grabEnd()
+                onCanceled: root.grabEnd()
+            }
+            // Anywhere on the contour moves it, a double click puts it back in the list.
+            Edge { anchors.fill: parent; cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor; onDoubleClicked: { const i = root.all.find(i => frame.win && i.address === frame.win.address && i.shown); if (i) root.floatBack(i) } }
+            Repeater {
+                model: ["lt", "rt", "lb", "rb"]
+                delegate: Edge {
+                    required property string modelData
+                    readonly property bool east: modelData.includes("r")
+                    readonly property bool south: modelData.includes("b")
+                    mode: modelData; width: 20; height: 20; x: east ? frame.width - width : 0; y: south ? frame.height - height : 0
+                    cursorShape: east === south ? Qt.SizeFDiagCursor : Qt.SizeBDiagCursor
+                    Rectangle { visible: parent.containsMouse || parent.pressed; width: parent.width; height: 3; color: "#ffffff"; y: parent.south ? parent.height - 3 : 0 }
+                    Rectangle { visible: parent.containsMouse || parent.pressed; width: 3; height: parent.height; color: "#ffffff"; x: parent.east ? parent.width - 3 : 0 }
+                }
+            }
+        }
+    }
+    PanelWindow {
+        // Where a row pulled out of the bar will float, click-through.
+        id: landing
+        readonly property var box: root.dragOut ? Logic.floatBox(root.room, root.dragOut) : null
+        visible: !!box
+        screen: root.screenOf
+        anchors { left: true; right: true; top: true; bottom: true }
+        exclusionMode: ExclusionMode.Ignore
+        color: "transparent"
+        mask: Region {}
+        WlrLayershell.layer: WlrLayer.Top
+        WlrLayershell.namespace: "vanta-landing"
+        WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+        Rectangle { visible: !!landing.box; x: landing.box ? landing.box.x - landing.screen.x : 0; y: landing.box ? landing.box.y - landing.screen.y : 0; width: landing.box ? landing.box.w : 0; height: landing.box ? landing.box.h : 0; color: "#5517171c"; border { width: 2; color: "#ffffff" } }
+    }
     PanelWindow {
         // Chrome shows its "exit full screen" button when the pointer touches its first pixels.
         visible: root.windows.some(w => Logic.isChrome(w) && root.focused && w.workspace.id === root.focused.workspace.id)
@@ -1113,11 +1792,16 @@ onPageChanged: if (page === "keys") hypr.ask("j/binds", text => { try { shortcut
     function openMenu(item, source) { menuItem = item; menu.at = source.mapToItem(null, 0, 0).y; menu.visible = true }
     function menuActions(i) {
         if (!i) return []
-        if (i.pin) return [["Back to the pinned page", () => pinHome(i.pin)], ["Side by side", () => { const t = pinTab(i.pin); if (t) join(currentItem(), items.find(x => x.id === t.id)) }], ["Rename", () => { renamePin = i.pin; pinName.text = i.pin.name; editing = true; pinName.forceActiveFocus() }], ["Move first", () => setting("reorder_pin", {pinId: i.pin.id, index: 0})], ["Unpin", () => setting("unpin", {pinId: i.pin.id})]]
+        if (i.actions) return i.actions
+        if (i.space) return [["Rename", () => renameSpace(i.space)], ["New space", () => newSpace(null)], ["Remove, keep its pages", () => removeSpace(i.space)]]
+        if (i.hover) return [[i.kept ? "Stop keeping in front" : "Keep in front", () => keepFloat(i)], ["Back to the list", () => floatBack(i)], ["Beside the page behind", () => floatBack(i, true)], [i.locked ? "Unpin" : "Pin", () => setPin(i, !i.locked)]].concat(i.locked ? [] : [["Close", () => close(i)]])
         const side = i.view !== null ? [["Separate", () => separate(i)]] : i.active ? [] : [["Side by side", () => beside(i)]]
-        if (i.kind === "window") return side.concat([["Close", () => close(i)]])
-        return side.concat([["Pin", () => { pinWish = {tab: i.id}; pinWait.restart(); setting("pin_tab", {id: i.id}) }], ["Duplicate", () => send("duplicate_tab", {id: i.id})], [i.muted ? "Unmute" : "Mute", () => send("mute_tab", {id: i.id})]],
-            i.paneActive || i.audible || i.discarded ? [] : [["Put to sleep", () => send("discard_tab", {id: i.id})]], [["Close", () => close(i)]])
+        side.push(["Float above", () => floatOut(i)])
+        const spaced = spaces.filter(s => s.id !== homeOf[i.key]).map(s => ["Move to " + s.name, () => moveToSpace(i, s.id)]).concat([["Move to a new space", () => newSpace(i)]])
+        const pin = [[i.locked ? "Unpin" : "Pin", () => setPin(i, !i.locked)]], end = i.locked ? [] : [["Close", () => close(i)]]
+        if (i.kind === "window") return side.concat(spaced, pin, end)
+        return side.concat(spaced, pin, [["Duplicate", () => send("duplicate_tab", {id: i.id})], [i.muted ? "Unmute" : "Mute", () => send("mute_tab", {id: i.id})]],
+            i.paneActive || i.audible || i.discarded ? [] : [["Put to sleep", () => send("discard_tab", {id: i.id})]], end)
     }
     PopupWindow {
         id: menu
@@ -1130,6 +1814,7 @@ onPageChanged: if (page === "keys") hypr.ask("j/binds", text => { try { shortcut
         Column {
             id: menuColumn
             width: parent.width
+            HoverHandler { id: menuOver }
             Repeater {
                 model: root.menuActions(root.menuItem)
                 delegate: Line { required property var modelData; width: menuColumn.width; text: modelData[0]; onClicked: { menu.visible = false; modelData[1]() } }
@@ -1138,15 +1823,7 @@ onPageChanged: if (page === "keys") hypr.ask("j/binds", text => { try { shortcut
     }
     // Clicking anywhere else ends typing in the bar, and the click still reaches its window.
     HyprlandFocusGrab {
-        active: root.editing && !panel.taking; windows: [panel]
-        onCleared: { if (!root.editing) return; groupName.text = ""; root.renamePin = null; root.clickedAway = true; root.endEdit(); root.clickedAway = false }
-    }
-    HyprlandFocusGrab { active: menu.visible; windows: [menu]; onCleared: menu.visible = false }
-    PopupWindow {
-        visible: !!root.renamePin
-        anchor { window: panel; rect.x: 0; rect.y: 56 }
-        implicitWidth: panel.width; implicitHeight: 28
-        color: "#141418"
-        Field { id: pinName; anchors.fill: parent; hint: "Pin name"; onAccepted: { root.setting("rename_pin", {pinId: root.renamePin.id, name: text}); root.renamePin = null; root.editing = false } Keys.onEscapePressed: { root.renamePin = null; root.editing = false } }
+        active: panel.needs && !panel.taking && !menu.visible; windows: [panel]
+        onCleared: if (panel.needs && !menu.visible) root.dropPage()
     }
 }

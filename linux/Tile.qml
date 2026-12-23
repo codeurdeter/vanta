@@ -5,14 +5,11 @@ MouseArea {
     id: tile
     property string glyph
     property string text
-    property string tip: ""
     property bool on: false
     property bool warn: false
     implicitWidth: 60; implicitHeight: 40
     hoverEnabled: true
     readonly property color ink: warn || on ? "#ffffff" : containsMouse ? "#c4c4cc" : "#77777f"
-    onContainsMouseChanged: if (tip) containsMouse ? Tip.show(tip, tile) : Tip.hide(tile)
-    onPressed: Tip.hide(tile)
     Text {
         anchors.horizontalCenter: parent.horizontalCenter; y: 7
         text: tile.glyph; color: tile.ink

@@ -29,13 +29,13 @@ test('Chrome windows are matched by title, elimination and memory', () => {
 test('things shown together form one block, left to right', () => {
   const tabs=[tab(1,10,'A',true,0),tab(2,10,'B',false,1)];
   const clients=[chrome('0xa','A',1,1,960),foot('0xf',1,0,0),foot('0xe',2,2)];
-  const items=L.buildItems(tabs,[],clients,{10:'0xa'},['t1','t2','w0xe','w0xf']);
+  const items=L.buildItems(tabs,clients,{10:'0xa'},['t1','t2','w0xe','w0xf']);
   assert.deepEqual(plain(items.map(i=>[i.key,i.block,i.shown,i.active])),[['w0xf','first',true,true],['t1','last',true,false],['t2','',false,false],['w0xe','',false,false]]);
 });
 test('new rows go last and popups are listed only when identified', () => {
   const tabs=[tab(1,10,'A',true)], main=chrome('0xa','A',1,1), popup=chrome('0xp','Sign in',2,0);
-  assert.deepEqual(plain(L.buildItems(tabs,[],[main,popup],{10:'0xa'},[]).map(i=>i.key)),['t1','w0xp']);
-  assert.deepEqual(plain(L.buildItems(tabs,[],[main,popup],{},[]).map(i=>i.key)),['t1']);
+  assert.deepEqual(plain(L.buildItems(tabs,[main,popup],{10:'0xa'},[]).map(i=>i.key)),['t1','w0xp']);
+  assert.deepEqual(plain(L.buildItems(tabs,[main,popup],{},[]).map(i=>i.key)),['t1']);
 });
 test('drag positions', () => {
   assert.deepEqual(plain(L.moved(['a','b','c','d'],'a',3)),['b','c','a','d']);
@@ -97,34 +97,103 @@ test('shortcut help comes from the described binds', () => {
     [{text:'Onglet',keys:'Super ↑ ↓'},{text:'Écran',keys:'Super Shift PrtSc'},{text:'Onglet n°',keys:'Super 1…3'}]);
 });
 
-test('date and time: choices, free format, own day names', () => {
-  const p = L.clockParts('ddd d MMM HH:mm');
-  assert.deepEqual(plain(p),{day:'ddd',date:'d MMM',year:false,seconds:false,half:false});
-  for (const f of ['ddd d MMM HH:mm','dddd d MMMM yyyy HH:mm:ss','dd/MM/yyyy h:mm:ss AP','HH:mm','yyyy HH:mm']) assert.equal(L.clockFormat(L.clockParts(f)),f);
-  const tuesday = new Date(2026,11,22), echo = (d,f) => f, names = ['Lu','Ma','Me','Je','Ve','Sa',"D'"];
-  assert.equal(L.clockText(tuesday,"dddd 'ddd' HH",names,echo),"'Ma' 'ddd' HH");
-  assert.equal(L.clockText(new Date(2026,11,27),'ddd',names,echo),"'D"+"''"+"'");
-  assert.equal(L.clockText(tuesday,'dddd',[],echo),'dddd');
-  assert.equal(L.sevenNames('a,b,c,d,e,f,g').length,7);
-  assert.equal(L.sevenNames('a,b').length,0);
-});
 
-test('a pin stays with its tab wherever the tab goes', () => {
-  const pin = (id,url) => ({id,url,name:id}), page = (id,url) => ({id,url});
-  const pins = [pin('d','https://discord.com/channels/1'),pin('w','https://web.whatsapp.com/')];
-  let links = plain(L.linkPins(pins,[page(1,'https://discord.com/channels/1'),page(2,'https://claude.ai')],{},false));
-  assert.deepEqual(links,{d:1,w:null});
-  // moving inside the page keeps the link, and another page of the same site is not taken
-  links = plain(L.linkPins(pins,[page(1,'https://discord.com/channels/9'),page(3,'https://web.whatsapp.com/x')],links,false));
-  assert.deepEqual(links,{d:1,w:null});
-  // a redirected page opened from its pin
-  links = plain(L.linkPins(pins,[page(1,'https://discord.com/a'),page(4,'https://web.whatsapp.com/login')],links,false,{pin:'w',tab:4}));
-  assert.deepEqual(links,{d:1,w:4});
-  // closed: the pin sleeps
-  links = plain(L.linkPins(pins,[page(1,'https://discord.com/a')],links,false));
-  assert.deepEqual(links,{d:1,w:null});
-  // restart: same site, each tab used once
-  assert.deepEqual(plain(L.linkPins([...pins,pin('e','https://discord.com/z')],[page(8,'https://discord.com/q'),page(9,'https://web.whatsapp.com/y')],{},true)),{d:8,w:9,e:null});
-  // pinning one of two identical pages
-  assert.deepEqual(plain(L.linkPins([pins[0]],[page(1,pins[0].url),page(5,pins[0].url)],{},false,{tab:5})),{d:5});
+test('sums are read, everything else stays a search', () => {
+  for (const [q,v] of [['12*1.2','14.4'],['2+3*4','14'],['(2+3)*4','20'],['2(3+4)','14'],['200+15%','230'],['200*15%','30'],['1,5 + 1,5','3'],['2^3^2','512'],['-2^2','-4'],['3x4','12'],['0.1+0.2','0.3'],['=8/4','2'],['10-3-2','5'],['50%','0.5']]) assert.equal(L.sum(q),v,q);
+  for (const q of ['2024-12-23','23/12/2024','127.0.0.1','06 12 34 56 78','42','abc','1/0','2+','(2+3','-5','c++','','3 4','alert(1)']) assert.equal(L.sum(q),null,q);
+  assert.deepEqual(plain(L.choices('12*1.2',[],[],[],[])).map(r => r.kind),['sum','web']);
+});
+test('projects open first by name, other files come after the search', () => {
+  const files=[{name:'vantaos',path:'/h/vantaos',project:true},{name:'my-vanta.txt',path:'/h/my-vanta.txt'}];
+  assert.deepEqual(plain(L.choices('vanta',[],[],[],files)).map(r => r.key),['f/h/vantaos','web','f/h/my-vanta.txt']);
+  assert.equal(L.choices('vantaos.com',[],[],[],files)[0].kind,'web');
+});
+test('remembered rows are found again by identity, then by page', () => {
+  const t=(key,url) => ({key,kind:'tab',url}), rows=[{key:'t1',kind:'tab',url:'a',home:'x',n:0},{key:'t2',kind:'tab',url:'a',home:'y',n:1},{key:'w1',kind:'window',app:'foot',home:'y',n:2}];
+  let r=plain(L.recall(rows,[t('t2','a'),t('t1','a')],{}));
+  assert.equal(r.found.t1.home,'x'); assert.equal(r.found.t2.home,'y'); assert.equal(r.left.length,1);
+  // After a restart every identity is new.
+  r=plain(L.recall(rows,[t('t9','a'),{key:'w7',kind:'window',app:'foot'},t('t5','b')],{}));
+  assert.equal(r.found.t9.home,'x'); assert.equal(r.found.w7.home,'y'); assert.equal(r.found.t5,undefined); assert.deepEqual(r.left.map(x => x.key),['t2']);
+  // Undoing a close never takes a page that was already there.
+  assert.deepEqual(plain(L.recall([rows[0]],[t('t8','a')],{t8:true})).found,{});
+});
+test('views and their width are remembered', () => {
+  const clients=[{...foot('0x1',5,0,240),size:[600,800]},{...foot('0x2',5,1,840),size:[200,800]},{...foot('0x3',6,2,240),size:[800,800],floating:true}];
+  const items=L.buildItems([],clients,{},[]), rows=plain(L.snapshot(items,{w0x1:'dev'},clients));
+  assert.deepEqual(rows.map(r => [r.key,r.home,r.view,r.ratio]),[['w0x1','dev',5,.75],['w0x2','',5,undefined]]);
+  assert.deepEqual(plain(L.joins({a:rows[1],b:rows[0],c:{n:4}})),[{left:'b',right:'a',ratio:.75}]);
+});
+test('battery warnings come once for each step', () => {
+  assert.deepEqual(plain(L.batteryStep(15,true,100)),{warned:15,step:15});
+  assert.deepEqual(plain(L.batteryStep(12,true,15)),{warned:15,step:0});
+  assert.deepEqual(plain(L.batteryStep(5,true,15)),{warned:5,step:5});
+  assert.deepEqual(plain(L.batteryStep(4,true,100)),{warned:5,step:5});
+  assert.deepEqual(plain(L.batteryStep(4,false,5)),{warned:100,step:0});
+  assert.deepEqual([L.duration(4000),L.duration(300),L.duration(3600),L.duration(0)],['1 h 07','5 min','1 h','']);
+  assert.deepEqual([L.batteryState(false,'Charging'),L.batteryState(false,'Not charging'),L.batteryState(true,'Discharging')],['charging','held','battery']);
+});
+test('floating pages are apart, keep their tab and their place', () => {
+  const tabs=[tab(1,10,'A',true),tab(2,20,'B',true)], b={...chrome('0xb','B',5,0,500),floating:true,tags:['hover'],size:[600,400]}, a={...chrome('0xa','A',5,1,240),size:[1000,800]};
+  const map=plain(L.mapWindows(tabs,[a,b],{})); assert.deepEqual(map,{10:'0xa',20:'0xb'});
+  const items=plain(L.buildItems(tabs,[a,b],map,[]));
+  assert.deepEqual(items.map(i => [i.key,i.hover,i.shown,i.view]),[['t1',false,true,null],['t2',true,true,null]]);
+  // Picture in picture and other dialogs are not pages.
+  assert.equal(L.isChrome({...b,tags:[]}),false);
+  assert.deepEqual(plain(L.snapshot(items,{},[a,b]))[1].hover,[500,0,600,400]);
+  // Put away, then kept in front of another view.
+  assert.equal(L.buildItems(tabs,[{...a,focusHistoryID:0},{...b,focusHistoryID:1,workspace:{id:-98,name:'special:hover'}}],map,[])[1].shown,false);
+  assert.equal(L.buildItems(tabs,[{...a,focusHistoryID:0},{...b,focusHistoryID:1,workspace:{id:9},pinned:true}],map,[])[1].shown,true);
+});
+test('a floating page always stays within reach', () => {
+  const area={x:240,y:0,w:1296,h:864};
+  assert.deepEqual(plain(L.floatBox(area)),{x:564,y:164,w:648,h:536});
+  assert.equal(L.floatBox(area,{x:1536,y:900}).y,824);
+  assert.deepEqual(plain(L.keepInside(area,-5000,-50,600,400)),{x:-280,y:8,w:600,h:400});
+});
+test('levels move by steps and reach the lowest value', () => {
+  assert.deepEqual([[7,1],[7,-1],[5,-1],[10,1],[10,-1],[1,1],[100,1]].map(([v,by]) => L.stepped(v,by,5)),[10,5,0,15,5,5,105]);
+});
+test('a pinned row is remembered as pinned', () => {
+  assert.equal(plain(L.snapshot([{key:'t1',kind:'tab',url:'a',view:null,locked:true}],{},[]))[0].pin,true);
+});
+test('a long date loses its last words, never the time', () => {
+  const fit = (t,n) => L.shorter(t,n,x => x.length);
+  assert.deepEqual([99,20,16,12,3].map(n => fit('13:16:05  Wed 23 Dec',n)),['13:16:05  Wed 23 Dec','13:16:05  Wed 23 Dec','13:16:05  Wed 23','13:16:05','13:16:05']);
+  assert.equal(fit('Wed 23 Dec · 1:16 PM',8),'1:16 PM');
+});
+test('places: empty ones are made, taken and forgotten', () => {
+  const keys = plain(L.padded(['a'],2,n => 'gap'+n)); assert.deepEqual(keys,['a','gap1','gap2']);
+  // The first goes third and leaves its place empty.
+  assert.deepEqual(plain(L.swapped(['a','b','gap2'],'a',2)),['gap2','b','a']);
+  assert.deepEqual(plain(L.swapped(['a','b'],'a',1)),['a','b']);
+  const rows = plain(L.buildItems([],[chrome('0xa','x',1,0)].map(w => ({...w,class:'foot'})),{},['gap1','w0xa','gap2','gap3']));
+  assert.deepEqual(rows.map(i => i.key),['gap1','w0xa','gap2','gap3']);
+  assert.deepEqual(plain(L.trailing(rows,'gap2')),['gap3']); assert.deepEqual(plain(L.trailing(rows,'')),['gap2','gap3']);
+  assert.deepEqual(plain(L.snapshot(rows,{},[chrome('0xa','x',1,0)])).map(r => r.key),['w0xa']);
+});
+test('age of a notification', () => { assert.deepEqual([5e3,6e4*7,36e5*3,864e5*2].map(L.ago),['now','7m','3h','2d']) });
+test('the field completes from what was visited, then from Google', () => {
+  const web = {sites:[['github.com','https://github.com/','GitHub',300],['web.whatsapp.com','https://web.whatsapp.com/','WhatsApp Web',90],['whatwg.org','https://whatwg.org/','WHATWG',2],['rare.net','https://rare.net/','',1]],
+    pages:[['https://github.com/codeurdeter/vanta','vanta repository',40,'vanta repository github.com/codeurdeter/vanta']], hints:[{text:'whatsapp web',url:''},{text:'what',url:''}]};
+  const go = (q,items) => plain(L.choices(q,items || [],[],[],[],web));
+  // Enter goes to the site used most, even when its address starts with "web."
+  assert.deepEqual([go('what')[0].url,go('what')[0].rest],['https://web.whatsapp.com/','']);
+  assert.deepEqual([go('gi')[0].url,go('gi')[0].rest],['https://github.com/','thub.com']);
+  assert.deepEqual(go('what').map(r => r.key),['hhttps://web.whatsapp.com/','web','swhatsapp web']);
+  // Open already: go there first.
+  assert.equal(go('what',[{key:'t1',kind:'tab',title:'WhatsApp',url:'https://web.whatsapp.com/'}])[0].kind,'open');
+  // A whole address, a question and a site seen once stay what was typed.
+  assert.equal(go('github.com')[0].key,'web'); assert.equal(go('what is love')[0].key,'web'); assert.equal(go('rare')[0].key,'web');
+  assert.equal(go('github.com/cod')[0].rest,'eurdeter/vanta');
+  assert.ok(go('vanta repo').some(r => r.url === 'https://github.com/codeurdeter/vanta'));
+  assert.deepEqual(plain(L.hints('["wha",["whatsapp","https://web.whatsapp.com/"],[],[],{"google:suggesttype":["QUERY","NAVIGATION"]}]')),[{text:'whatsapp',url:''},{text:'web.whatsapp.com',url:'https://web.whatsapp.com/'}]);
+  assert.deepEqual(plain(L.hints('<html>')),[]);
+});
+test('a floating page is resized from any corner, the opposite one stays', () => {
+  const area={x:240,y:0,w:1296,h:864}, g={x:500,y:200,w:600,h:400};
+  assert.deepEqual(plain(L.stretched(area,g,'rb',50,20)),{x:500,y:200,w:650,h:420});
+  assert.deepEqual(plain(L.stretched(area,g,'lt',50,20)),{x:550,y:220,w:550,h:380});
+  assert.deepEqual(plain(L.stretched(area,g,'lb',900,-900)),{x:840,y:200,w:260,h:140});
+  assert.equal(L.within({at:[500,200],size:[600,400]},495,300,10),true); assert.equal(L.within({at:[500,200],size:[600,400]},480,300,10),false);
 });

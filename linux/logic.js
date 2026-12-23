@@ -1,7 +1,9 @@
 .pragma library
 // Pure sidebar logic, tested with node (tests/test_logic.js).
 
-function isChrome(w) { return /^(google-chrome|google-chrome-stable)$/i.test(w.class || "") && !w.floating }
+// A page floating above the others carries this mark; other floating windows are dialogs and video.
+function hovering(w) { return (w.tags || []).some(t => /^hover\*?$/.test(t)) }
+function isChrome(w) { return /^(google-chrome|google-chrome-stable)$/i.test(w.class || "") && (!w.floating || hovering(w)) }
 
 function toUrl(value) {
     const t = value.trim()
@@ -48,8 +50,30 @@ function focusedClient(clients) {
     return clients.filter(c => c.mapped !== false && c.focusHistoryID >= 0).sort((a, b) => a.focusHistoryID - b.focusHistoryID)[0] || null
 }
 
+// ---- Places: a row keeps the number it was given, the places before it may be empty --------
+function isGap(key) { return /^gap/.test(key) }
+// The keys with enough empty places to have one at `index`.
+function padded(keys, index, name) {
+    const next = keys.slice()
+    while (next.length <= index) next.push(name(next.length))
+    return next
+}
+// `key` goes to an empty place and leaves one behind.
+function swapped(keys, key, index) {
+    const from = keys.indexOf(key), next = keys.slice()
+    if (from < 0 || from === index || !isGap(keys[index] || "")) return keys
+    next[from] = keys[index]; next[index] = key
+    return next
+}
+// The empty places at the end that nobody is looking at.
+function trailing(items, kept) {
+    let n = items.length
+    while (n && items[n - 1].kind === "gap" && items[n - 1].key !== kept) n--
+    return items.slice(n).map(i => i.key)
+}
+
 // Sidebar rows. Tabs shown together with something else form one block, in screen order.
-function buildItems(tabs, pinnedIds, clients, map, order) {
+function buildItems(tabs, clients, map, order) {
     const focused = focusedClient(clients), view = focused ? focused.workspace.id : null
     const byAddress = {}, panes = {}
     for (const c of clients) {
@@ -58,21 +82,25 @@ function buildItems(tabs, pinnedIds, clients, map, order) {
     }
     const natural = tabs.slice().sort((a, b) => a.windowId - b.windowId || a.index - b.index)
     const items = natural.map(t => {
-        const w = byAddress[map[t.windowId]], shown = !!w && t.paneActive
+        const w = byAddress[map[t.windowId]], shown = !!w && t.paneActive, hover = !!w && hovering(w)
         return {key: "t" + t.id, kind: "tab", id: t.id, windowId: t.windowId, address: w ? w.address : "", title: t.title || "New tab", url: t.url || "", icon: t.favIconUrl || "",
             audible: !!t.audible, muted: !!t.muted, discarded: !!t.discarded, paneActive: !!t.paneActive,
-            pinned: pinnedIds.includes(t.id), x: w ? w.at[0] * 10000 + w.at[1] : 0,
-            view: shown && panes[w.workspace.id] > 1 ? w.workspace.id : null,
-            shown: shown && w.workspace.id === view, active: shown && !!focused && w.address === focused.address}
+            x: w ? w.at[0] * 10000 + w.at[1] : 0,
+            hover: hover, kept: hover && !!w.pinned,
+            view: shown && !hover && panes[w.workspace.id] > 1 ? w.workspace.id : null,
+            shown: shown && (w.workspace.id === view || hover && !!w.pinned), active: shown && !!focused && w.address === focused.address}
     })
     // Chrome popups are not normal browser windows; list them so they can be reached and closed.
     const mapped = Object.keys(map).map(k => map[k]), known = new Set(tabs.map(t => t.windowId)).size === mapped.length
     for (const c of clients) {
         if (isChrome(c) && (!known || mapped.includes(c.address) || !tabs.length)) continue
         items.push({key: "w" + c.address, kind: "window", address: c.address, app: c.class || "", title: c.title || c.class || "?", x: c.at[0] * 10000 + c.at[1],
+            hover: hovering(c), kept: hovering(c) && !!c.pinned,
             view: !c.floating && panes[c.workspace.id] > 1 ? c.workspace.id : null,
-            shown: c.workspace.id === view, active: !!focused && c.address === focused.address})
+            shown: c.workspace.id === view || hovering(c) && !!c.pinned, active: !!focused && c.address === focused.address})
     }
+    // Places left empty on purpose.
+    for (const k of order) if (isGap(k)) items.push({key: k, kind: "gap", address: "", title: "", app: "", x: 0, hover: false, kept: false, view: null, shown: false, active: false})
     const rank = {}
     order.forEach((k, i) => rank[k] = i)
     const sorted = items.map((it, i) => ({it: it, r: it.key in rank ? rank[it.key] : order.length + i})).sort((a, b) => a.r - b.r).map(e => e.it)
@@ -82,8 +110,8 @@ function buildItems(tabs, pinnedIds, clients, map, order) {
         const block = it.view === null ? [it] : sorted.filter(o => o.view === it.view).sort((a, b) => a.x - b.x)
         block.forEach((o, i) => { done[o.key] = true; o.block = block.length < 2 ? "" : i === 0 ? "first" : i === block.length - 1 ? "last" : "middle"; result.push(o) })
     }
-    // Pages shown only as a pin take no row: they come last, so that places on screen are places in the list.
-    const hidden = i => i.pinned && i.view === null
+    // Floating pages are listed apart: they come last, so that places on screen are places in the list.
+    const hidden = i => i.hover
     return result.filter(i => !hidden(i)).concat(result.filter(hidden))
 }
 
@@ -135,25 +163,74 @@ function byUse(apps, used, usual) {
 
 // Rows for what is typed. The first one is what Enter does. `apps` is already in order of use.
 // Commands of the bar never come first: they must be chosen on purpose.
-function choices(query, items, apps, actions) {
+// `files` are {name, path, place, project}: a project whose name starts with the query may come first.
+// web: {sites, pages} already visited (history.py) and hints, what Google proposes for these letters.
+// The first row is what Enter does; `rest` is what the field shows after the typed letters.
+function choices(query, items, apps, actions, files, web) {
     const row = a => ({key: "a" + a.id, kind: "app", text: a.name, app: a})
+    const file = f => ({key: "f" + f.path, kind: "file", text: f.name, file: f})
     const q = plainText(query.trim())
     if (!q) return [{key: "new", kind: "new", text: "New tab"}].concat(apps.map(row))
+    const total = sum(query)
+    if (total !== null) return [{key: "sum", kind: "sum", text: "= " + total, value: total}, {key: "web", kind: "web", text: "Search “" + query.trim() + "”", url: toUrl(query)}]
     const address = toUrl(query), search = address.startsWith("https://www.google.com/search?q=")
     const starts = a => q.length > 1 && plainText(a.name).split(/[\s-]+/).some((w, i, all) => all.slice(i).join(" ").startsWith(q))
     const found = apps.filter(a => plainText(a.name + " " + (a.generic || "")).includes(q))
     const best = search ? found.filter(starts) : []
-    return best.map(row)
-        .concat([{key: "web", kind: "web", text: search ? "Search “" + query.trim() + "”" : "Go to " + query.trim(), url: address}])
+    const paths = (files || []).filter(f => plainText(f.name).includes(q)), first = search && q.length > 2 ? paths.filter(f => f.project && plainText(f.name).startsWith(q)) : []
+    const known = visited(q, web), site = known.site, typed = query.trim()
+    const open = items.filter(i => plainText(i.title + " " + (i.url || "")).includes(q)).map(i => ({key: i.key, kind: "open", text: i.title, item: i}))
+    // Already open: go there rather than loading it once more.
+    const there = site ? open.filter(o => o.item.kind === "tab" && shortUrl(o.item.url) === site.host).slice(0, 1) : []
+    const main = {key: "web", kind: "web", search: search, text: search ? "Search “" + typed + "”" : "Go to " + typed, url: address}
+    const hints = !search ? [] : ((web || {}).hints || []).filter(h => plainText(h.text) !== q).slice(0, 5).map(h => ({key: "s" + h.text, kind: "web", search: !h.url, text: h.text, url: h.url || "https://www.google.com/search?q=" + encodeURIComponent(h.text)}))
+    return best.map(row).concat(first.map(file))
+        .concat(there, site ? [site] : [], [main])
         .concat(q.length < 2 ? [] : (actions || []).filter(a => plainText(a.text + " " + a.words).split(/[\s-]+/).some(w => w.startsWith(q)) || plainText(a.text).startsWith(q)).map(a => ({key: "c" + a.id, kind: "action", text: a.text, action: a})))
-        .concat(items.filter(i => plainText(i.title + " " + (i.url || "")).includes(q)).map(i => ({key: i.key, kind: "open", text: i.title, item: i})))
+        .concat(open.filter(o => !there.includes(o)))
+        .concat(hints, known.pages)
         .concat(found.filter(a => !best.includes(a)).map(row))
+        .concat(paths.filter(f => !first.includes(f)).map(file))
+}
+
+// Best site for these letters, then the pages that contain every word.
+function visited(q, web) {
+    if (!web || !q) return {site: null, pages: []}
+    let site = null, best = 0
+    const bare = q.replace(/^https?:\/\/(www\.)?|^www\./, "")
+    if (bare && !/\s/.test(bare)) for (const [host, url, title, score] of web.sites || []) {
+        if (host === bare) { site = null; best = Infinity; break }
+        // The address itself, then one of its words (web.whatsapp.com), then its title.
+        const way = host.startsWith(bare) ? 4 : bare.length < 2 ? 0 : host.split(".").slice(0, -1).some(w => w.startsWith(bare)) ? 2 : plainText(title).startsWith(bare) && score > 6 ? .8 : 0
+        if (way * score <= best || way && score < 2) continue
+        best = way * score
+        site = {key: "h" + url, kind: "web", site: true, host: host, text: title || host, url: url, value: title ? host : "", rest: way === 4 ? host.slice(bare.length) : ""}
+    }
+    const words = q.split(/\s+/), pages = [], seen = {}
+    // An address being typed goes on with its path.
+    const path = /\//.test(bare) ? (web.pages || []).find(p => p[0].replace(/^https?:\/\/(www\.)?/, "").toLowerCase().startsWith(bare) && p[2] >= 2) : null
+    if (path) { const short = path[0].replace(/^https?:\/\/(www\.)?/, ""); if (short.length > bare.length) site = {key: "h" + path[0], kind: "web", site: true, host: shortUrl(path[0]), text: path[1] || short, url: path[0], value: "", rest: short.slice(bare.length)} }
+    if (q.length > 1) for (const [url, title, score, plain] of web.pages || []) {
+        if (pages.length >= 6) break
+        const name = title || url
+        if (seen[name] || site && site.url === url || !words.every(w => plain.includes(w))) continue
+        seen[name] = true; pages.push({key: "h" + url, kind: "web", text: name, url: url, value: shortUrl(url)})
+    }
+    return {site: site, pages: pages}
+}
+
+// Answer of Google's completion service: ["letters", ["proposal", …], …, {"google:suggesttype": ["QUERY", "NAVIGATION", …]}]
+function hints(text) {
+    try {
+        const a = JSON.parse(text), more = a[4] || {}, types = more["google:suggesttype"] || []
+        return a[1].map((t, i) => types[i] === "NAVIGATION" ? {text: shortUrl(t), url: /^https?:\/\//.test(t) ? t : ""} : {text: t, url: ""}).filter(h => h.text && h.text.length < 120)
+    } catch(e) { return [] }
 }
 
 function clipRows(query, clips) {
     const q = plainText(query.trim())
     const rows = clips.filter(c => !q || plainText(c.text).includes(q)).map(c => ({key: c.id, kind: "clip", text: c.text, clip: c}))
-    return rows.length && !q ? rows.concat([{key: "clear", kind: "clear", text: "Clear all"}]) : rows
+    return rows
 }
 
 // ---- Keyboard --------------------------------------------------------------------------
@@ -205,44 +282,142 @@ function shortcuts(binds) {
     return lines.map(l => ({text: l.text, keys: (l.mods + " " + (l.keys.length > 2 ? l.keys[0] + "…" + l.keys[l.keys.length - 1] : l.keys.join(" "))).trim()}))
 }
 
-// ---- Date and time ---------------------------------------------------------------------
-// Choices read from, and written to, one Qt date format.
-function clockParts(format) {
-    const f = format.replace(/'[^']*'/g, "")
-    return {day: /dddd/.test(f) ? "dddd" : /ddd/.test(f) ? "ddd" : "", date: /MMMM/.test(f) ? "d MMMM" : /MMM/.test(f) ? "d MMM" : /MM?/.test(f) ? "dd/MM" : "",
-        year: /yy/.test(f), seconds: /s/.test(f), half: /ap?/i.test(f)}
-}
-function clockFormat(p) {
-    const date = p.date ? p.date + (p.year ? (p.date.includes("/") ? "/yyyy" : " yyyy") : "") : p.year ? "yyyy" : ""
-    return [p.day, date, (p.half ? "h:mm" : "HH:mm") + (p.seconds ? ":ss" : "") + (p.half ? " AP" : "")].filter(t => t).join(" ")
-}
-// Own day names replace the day as quoted text, so that their letters are not read as a format.
-function clockText(date, format, names, write) {
-    const name = names.length === 7 ? names[(date.getDay() + 6) % 7] : ""
-    return write(date, name ? format.replace(/'[^']*'|d{3,4}/g, t => t[0] === "'" ? t : "'" + name.replace(/'/g, "''") + "'") : format)
-}
-// Seven names from Monday; anything else goes back to the usual ones.
-function sevenNames(text) {
-    const names = text.split(",").map(n => n.trim().slice(0, 24))
-    return names.length === 7 && names.every(n => n) ? names : []
+// ---- Sums typed in the field. Nothing is executed: numbers, + - * / ^ % and brackets are read here.
+function sum(text) {
+    const s = text.trim().replace(/^=/, "").replace(/×/g, "*").replace(/÷/g, "/").replace(/(\d|\))\s*x\s*(?=[\d(])/gi, "$1*").replace(/(\d),(?=\d)/g, "$1.")
+    // Dates, telephone numbers and addresses are not sums.
+    if (!/^[-+*\/^%().\d\s]+$/.test(s) || /^\s*\d{2,4}([-\/])\d{1,2}\1\d{2,4}\s*$/.test(s) || /\d\s+\d/.test(s) || !/[\d)%]\s*[-+*\/^%(]/.test(s)) return null
+    const parts = s.match(/\d+(\.\d+)?|\.\d+|[-+*\/^%()]/g)
+    if (!parts || parts.join("") !== s.replace(/\s/g, "")) return null
+    let i = 0, ok = true
+    function level() {
+        let left = product().value
+        while (parts[i] === "+" || parts[i] === "-") {
+            const minus = parts[i++] === "-", right = product(), value = right.percent ? left * right.value : right.value
+            left = minus ? left - value : left + value
+        }
+        return left
+    }
+    // "200 + 15 %" adds 15 % of 200; elsewhere "15 %" is 0.15.
+    function product() {
+        const first = signed()
+        let value = first.value, alone = true
+        while (parts[i] === "*" || parts[i] === "/" || parts[i] === "(") {
+            const divide = parts[i] === "/"
+            if (parts[i] !== "(") i++
+            const next = signed().value
+            value = divide ? value / next : value * next; alone = false
+        }
+        return {value: value, percent: alone && first.percent}
+    }
+    function signed() { if (parts[i] === "-") { i++; const r = signed(); return {value: -r.value, percent: r.percent} } if (parts[i] === "+") i++; return power() }
+    function power() { const base = atom(); if (parts[i] !== "^") return base; i++; return {value: Math.pow(base.value, signed().value), percent: false} }
+    function atom() {
+        let value = 0
+        if (parts[i] === "(") { i++; value = level(); if (parts[i++] !== ")") ok = false }
+        else if (/\d/.test(parts[i] || "")) value = parseFloat(parts[i++])
+        else ok = false
+        let percent = false
+        while (ok && parts[i] === "%") { i++; value /= 100; percent = true }
+        return {value: value, percent: percent}
+    }
+    const value = level()
+    return ok && i === parts.length && isFinite(value) ? String(parseFloat(value.toPrecision(12))) : null
 }
 
-// ---- Pinned pages ----------------------------------------------------------------------
-// A pin belongs to one tab, wherever that tab goes. links: {pin id: tab id, or null once closed}.
-// `starting`: tab ids are new (Chrome or the bar restarted), so a page of the same site is accepted.
-// `prefer`: tab that was just pinned or just opened from a pin.
-function linkPins(pins, tabs, links, starting, prefer) {
-    const next = {}, taken = {}
-    const take = (pin, tab) => { next[pin.id] = tab.id; taken[tab.id] = true }
-    const host = url => (/^https?:\/\/([^/?#]+)/i.exec(url || "") || [])[1] || ""
-    for (const pin of pins) { const tab = tabs.find(t => t.id === links[pin.id]); if (tab) take(pin, tab) }
-    const open = () => pins.filter(p => next[p.id] === undefined), free = t => !taken[t.id]
-    if (prefer) {
-        const tab = tabs.find(t => t.id === prefer.tab), pin = open().find(p => prefer.pin ? p.id === prefer.pin : tab && p.url === tab.url)
-        if (tab && pin && free(tab)) take(pin, tab)
-    }
-    for (const pin of open()) { const tab = tabs.find(t => free(t) && t.url === pin.url); if (tab) take(pin, tab) }
-    if (starting) for (const pin of open()) { const tab = tabs.find(t => free(t) && host(t.url) === host(pin.url) && host(pin.url)); if (tab) take(pin, tab) }
-    for (const pin of open()) next[pin.id] = null
-    return next
+// ---- Memory of the rows: their space, order and views survive a restart of the bar, of Chrome or
+// of the computer. Finds which open rows are the remembered ones; `known` rows are left alone.
+function recall(rows, items, known) {
+    const left = rows.slice(), found = {}
+    const same = (r, i) => r.kind === i.kind && (i.kind === "tab" ? r.url === i.url : r.app === i.app)
+    const look = test => { for (const i of items) if (!known[i.key] && !found[i.key]) { const at = left.findIndex(r => same(r, i) && test(r, i)); if (at >= 0) found[i.key] = left.splice(at, 1)[0] } }
+    look((r, i) => r.key === i.key)
+    look(() => true)
+    return {left: left, found: found}
 }
+
+// What is kept of the open rows. Floating windows are dialogs: they do not come back.
+function snapshot(items, homes, clients) {
+    const byAddress = {}
+    for (const c of clients) byAddress[c.address] = c
+    return items.filter(i => i.kind === "tab" ? i.url && i.url.length < 4096 : byAddress[i.address] && (i.hover || !byAddress[i.address].floating)).map((i, n) => {
+        const r = {key: i.key, kind: i.kind, n: n, home: homes[i.key] || ""}
+        if (i.kind === "tab") r.url = i.url; else r.app = i.app
+        if (i.locked) r.pin = true
+        const own = byAddress[i.address]
+        if (i.hover && own) { r.hover = own.at.concat(own.size); if (i.kept) r.kept = true }
+        if (i.view === null) return r
+        // Together with others: the first one also remembers how the width is shared.
+        r.view = i.view
+        const panes = clients.filter(c => c.workspace.id === i.view && !c.floating).sort((a, b) => a.at[0] - b.at[0])
+        const width = panes.length < 2 ? 0 : Math.max.apply(null, panes.map(c => c.at[0] + c.size[0])) - panes[0].at[0]
+        if (width > 0 && i.block === "first") r.ratio = Math.round(panes[0].size[0] / width * 10000) / 10000
+        return r
+    })
+}
+
+// Views to build again: pairs to put together, left to right.
+function joins(placed) {
+    const views = {}, pairs = []
+    for (const key of Object.keys(placed)) if (placed[key].view !== undefined) (views[placed[key].view] = views[placed[key].view] || []).push({key: key, n: placed[key].n, ratio: placed[key].ratio})
+    for (const v of Object.keys(views)) {
+        const list = views[v].sort((a, b) => a.n - b.n)
+        for (let i = 1; i < list.length; i++) pairs.push({left: list[i - 1].key, right: list[i].key, ratio: i === list.length - 1 ? list[0].ratio : undefined})
+    }
+    return pairs
+}
+
+// Where a floating page goes: half of the room, in the middle or under the pointer, always reachable.
+function floatBox(area, at, box) {
+    const w = Math.min(area.w - 24, box ? box[2] : Math.max(520, Math.round(area.w * .5))), h = Math.min(area.h - 36, box ? box[3] : Math.round(area.h * .62))
+    const x = box ? box[0] : at ? at.x - w / 2 : area.x + (area.w - w) / 2, y = box ? box[1] : at ? at.y + 6 : area.y + (area.h - h) / 2
+    return keepInside(area, Math.round(x), Math.round(y), w, h)
+}
+// The top edge stays on screen, with enough of the page to take it back.
+function keepInside(area, x, y, w, h) {
+    return {x: Math.max(area.x + 80 - w, Math.min(area.x + area.w - 80, x)), y: Math.max(area.y + 8, Math.min(area.y + area.h - 40, y)), w: w, h: h}
+}
+
+// ---- Battery -------------------------------------------------------------------------
+// One warning for each step down, forgotten once plugged in.
+function batteryStep(charge, unplugged, warned) {
+    if (!unplugged) return {warned: 100, step: 0}
+    const step = [3, 5, 15].find(s => charge <= s) || 0
+    return step && step < warned ? {warned: step, step: step} : {warned: warned, step: 0}
+}
+function duration(seconds) {
+    const m = Math.round(seconds / 60)
+    return m < 1 ? "" : m < 60 ? m + " min" : Math.floor(m / 60) + " h" + (m % 60 ? " " + (m % 60 < 10 ? "0" : "") + m % 60 : "")
+}
+// "charging", "held" (plugged in, nothing left to charge) or "battery".
+function batteryState(unplugged, status) { return unplugged ? "battery" : status === "Charging" ? "charging" : "held" }
+
+// ---- Levels --------------------------------------------------------------------------
+// Next step up or down from any value: 7 goes to 10 or 5, and 5 goes down to the lowest value.
+function stepped(value, by, step) { return by > 0 ? Math.floor(value / step + 1e-6) * step + step : Math.ceil(value / step - 1e-6) * step - step }
+
+// A date that fits: its last words go first, the time always stays.
+function shorter(text, room, measure) {
+    const words = text.split(/(\s+)/), time = w => /\d:\d|^[ap]\.?m\.?$/i.test(w)
+    const out = () => words.join("").replace(/[\s·|,\/–—-]+$/, "").replace(/^[\s·|,\/–—-]+/, "")
+    while (measure(out()) > room) {
+        const at = words.map((w, i) => /\S/.test(w) && !time(w) ? i : -1).filter(i => i >= 0).pop()
+        if (at === undefined) break
+        words.splice(at > 0 ? at - 1 : 0, 2)
+    }
+    return out()
+}
+
+// How long ago, in one short word.
+function ago(ms) {
+    const m = Math.floor(ms / 60000)
+    return m < 1 ? "now" : m < 60 ? m + "m" : m < 1440 ? Math.floor(m / 60) + "h" : Math.floor(m / 1440) + "d"
+}
+
+// A floating page pulled by one of its corners ("lt", "rt", "lb", "rb"): the opposite corner stays.
+function stretched(area, g, corner, dx, dy) {
+    const left = corner.includes("l"), top = corner.includes("t"), right = g.x + g.w, bottom = g.y + g.h
+    const w = Math.max(260, left ? Math.min(g.w - dx, right - area.x - 8) : g.w + dx), h = Math.max(140, top ? Math.min(g.h - dy, bottom - area.y - 8) : g.h + dy)
+    return {x: left ? right - w : g.x, y: top ? bottom - h : g.y, w: w, h: h}
+}
+function within(c, x, y, margin) { return x >= c.at[0] - margin && y >= c.at[1] - margin && x < c.at[0] + c.size[0] + margin && y < c.at[1] + c.size[1] + margin }

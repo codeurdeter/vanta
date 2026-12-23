@@ -86,7 +86,7 @@ async function execute(c) {
     case 'create_tab': {
       // The sidebar may name the browser window, so a side-by-side page is not disturbed.
       const target=wins.some(win=>win.id===c.windowId)?c.windowId:w.id;
-      await chrome.tabs.create({windowId:target,url:c.url||'chrome://newtab/'}); await focus(target); break;
+      await chrome.tabs.create({windowId:target,url:c.url||'chrome://newtab/',active:!c.quiet}); if(!c.quiet) await focus(target); break;
     }
     case 'split_tab': {
       if(!selected) break;

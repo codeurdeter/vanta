@@ -17,6 +17,8 @@ elif [[ $# -eq 0 && -s "$data/extension-id" ]]; then
 else
   echo 'Usage: ./linux/start.sh CHROME_EXTENSION_ID' >&2; exit 2
 fi
+# Open pages and their places, to find them again after a restart.
+install -d -m700 "${XDG_STATE_HOME:-$HOME/.local/state}/vanta"
 export VANTA_KEEP_FULLSCREEN=${VANTA_KEEP_FULLSCREEN:-1}
 export VANTA_SETTINGS_PATH="$data/settings.json"
 export VANTA_BRIDGE_SCRIPT="$root/core/bridge.py"
