@@ -10,6 +10,10 @@ Pins, local page groups, split/merge, mute, discard and undo are provided by the
 
 On Linux the bar talks to the compositor over its own socket, so switching windows starts no program; on the laptop above the compositor changes focus about 2.4 ms after the key press. Notifications are drawn inside the bar (stop any other notification daemon), and the clipboard history lives in the session's private memory only. The "Go to…" field also searches the Chrome history, read locally by `linux/history.py`, and shows Google proposals: what is typed there is sent to Google, as in Chrome's address bar. Floating pages, empty numbered places and pins are kept in the session file and restored. `linux/logic.js` holds the pure logic and is covered by `tests/test_logic.js`.
 
+Any tab or window can be put at the bottom of the bar, where it stays visible as a live picture (a video alone, without its page). For that the extension may run a small function in web pages: it does so only in the page put there, and only reports the place and size of its video to the local bar. A hidden page is drawn only while the bar shows it.
+
+"Ask Claude" needs an installed Claude Code and sends the question to Anthropic. The phone panel uses KDE Connect when it is installed.
+
 ## Current limitations
 
 Vanta is a developer preview, not a finished browser or a production-ready cross-platform release. The Linux UI is used daily on one laptop (Dell Latitude 5400, Hyprland 0.57) and has not been tried on other hardware or with several screens; Windows uses a WPF prototype and the fullscreen experiment is opt-in. The current bridge is loopback HTTP with per-session UI token and extension-origin checks; Native Messaging is the planned production transport. Chrome must be installed separately. No installer, signed release or Chrome Web Store listing exists yet.

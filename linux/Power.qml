@@ -1,16 +1,14 @@
 import QtQuick
-import QtQuick.Layouts
 import Quickshell.Io
 import Quickshell.Services.UPower
 import "logic.js" as Logic
 
 // Battery page: state, power mode, charge limit and what the battery says about itself.
-ColumnLayout {
+Stack {
     id: page
     property var battery
     property bool unplugged
     signal closed()
-    spacing: 0
     readonly property var cell: UPower.devices.values.find(d => d.isLaptopBattery) || battery
     readonly property string folder: "/sys/class/power_supply/" + (cell && cell.nativePath || "BAT0") + "/"
     property var facts: ({})
@@ -33,18 +31,18 @@ ColumnLayout {
 
     Head { text: "Battery"; onClosed: page.closed() }
     // The level itself, with the limit marked on it
-    Item {
-        Layout.fillWidth: true; Layout.topMargin: 4; implicitHeight: 46
-        Text { x: 8; text: Math.round(page.percent) + " %"; color: "#ffffff"; font { pixelSize: 24; weight: Font.DemiBold; features: ({tnum: 1}) } }
-        Text { anchors { right: parent.right; rightMargin: 8 } y: 9; color: page.state_ === "battery" ? "#77777f" : "#ffffff"; text: page.state_ === "charging" ? "\uf0e7" : page.state_ === "held" ? "\uf1e6" : ""; font { family: "Font Awesome 6 Free"; styleName: "Solid"; weight: Font.Black; pixelSize: 16 } }
+    Rectangle {
+        height: Px.at(56); color: "#151519"
+        Text { x: 8; y: 6; text: Math.round(page.percent) + " %"; color: "#ffffff"; font { pixelSize: 24; weight: Font.DemiBold; features: ({tnum: 1}) } }
+        Text { anchors { right: parent.right; rightMargin: 8 } y: 13; color: page.state_ === "battery" ? "#77777f" : "#ffffff"; text: page.state_ === "charging" ? "\uf0e7" : page.state_ === "held" ? "\uf1e6" : ""; font { family: "Font Awesome 6 Free"; styleName: "Solid"; weight: Font.Black; pixelSize: 16 } }
         Rectangle {
-            anchors { left: parent.left; right: parent.right; bottom: parent.bottom; leftMargin: 8; rightMargin: 8 } height: 6; color: "#26262d"
+            anchors { left: parent.left; right: parent.right; bottom: parent.bottom; leftMargin: 8; rightMargin: 8; bottomMargin: 8 } height: 6; color: "#26262d"
             Rectangle { width: parent.width * Math.min(1, page.percent / 100); height: parent.height; color: "#d4d4da" }
             Rectangle { visible: page.limit > 0 && page.limit < 100; x: Math.round(parent.width * page.limit / 100) - 1; y: -3; width: 2; height: 12; color: "#ffffff" }
         }
     }
     Text {
-        Layout.fillWidth: true; Layout.topMargin: 6; Layout.bottomMargin: 6; leftPadding: 8; rightPadding: 8; wrapMode: Text.Wrap; color: "#a5a5ae"; font.pixelSize: 12
+        topPadding: 6; bottomPadding: 6; leftPadding: 8; rightPadding: 8; wrapMode: Text.Wrap; color: "#a5a5ae"; font.pixelSize: 12
         readonly property string time: page.battery ? Logic.duration(page.unplugged ? page.battery.timeToEmpty : page.battery.timeToFull) : ""
         text: page.state_ === "charging" ? "Charging" + (time ? " · done in " + time : "")
             : page.state_ === "held" ? (page.limit && page.limit < 100 && page.percent < 99 ? "Plugged in · charging stops at " + page.limit + " %" : "Plugged in · full")
@@ -52,10 +50,9 @@ ColumnLayout {
     }
     Modes {}
     Caption { visible: page.limit > 0 && !!page.facts.writable; text: "Stop charging at" }
-    RowLayout {
+    Cells {
         visible: page.limit > 0 && !!page.facts.writable
-        Layout.fillWidth: true; spacing: 0
-        Repeater { model: [60, 80, 90, 100]; delegate: Line { required property int modelData; Layout.fillWidth: true; Layout.preferredWidth: 1; centered: true; text: modelData + " %"; on: page.limit === modelData; onClicked: page.choose(modelData) } }
+        Repeater { model: [60, 80, 90, 100]; delegate: Line { required property int modelData; centered: true; text: modelData + " %"; on: page.limit === modelData; onClicked: page.choose(modelData) } }
     }
     Caption { text: "Details" }
     Fact { name: "Now"; value: page.cell && page.cell.energyCapacity > 0 ? page.cell.energy.toFixed(1) + " of " + page.cell.energyCapacity.toFixed(1) + " Wh" : "" }
@@ -65,5 +62,4 @@ ColumnLayout {
     Fact { name: "Charge cycles"; value: parseInt(page.facts.cycle_count) > 0 ? page.facts.cycle_count : "" }
     Fact { name: "Voltage"; value: page.facts.voltage_now ? (page.facts.voltage_now / 1e6).toFixed(2) + " V" : "" }
     Fact { name: "Model"; value: [page.facts.manufacturer, page.facts.model_name].filter(Boolean).join(" ") }
-    Item { implicitHeight: 6 }
 }

@@ -40,7 +40,7 @@ class Bridge:
                             except ValueError: return self.reply(400)
                             bridge.cv.wait_for(lambda:bridge.revision!=since,timeout=10)
                         tabs,online=bridge.snapshot()
-                        result=dict(tabs=tabs,online=online)
+                        result=dict(tabs=[t for t in tabs if not t.get('popup')],popups=[t for t in tabs if t.get('popup')],online=online)
                         if path=='/ui/events': result.update(revision=bridge.revision,settings=bridge.settings.data)
                         data=json.dumps(result).encode()
                     return self.reply(200,data)
@@ -58,7 +58,7 @@ class Bridge:
                         op=body.pop('op')
                         if op in {'pin_tab','unpin','rename_pin','reorder_pin','set_bar','pin_icon','count_app','set_clock','set_spaces','save_workspace','delete_workspace'}:
                             with bridge.cv:
-                                bridge.settings.apply(op,body,bridge.tabs)
+                                bridge.settings.apply(op,body,[t for t in bridge.tabs if not t.get('popup')])
                                 bridge.revision+=1; bridge.cv.notify_all()
                             return self.reply(200,b'{}')
                         if op=='restore_workspace':
@@ -68,8 +68,8 @@ class Bridge:
                                 body={'panes':workspace['panes']}
                             bridge.queue(op,**body)
                             return self.reply(200,b'{}')
-                        if op not in {'activate_tab','close_tab','create_tab','navigate_active','go_back','go_forward','reload','focus_or_open_pinned','focus_browser','new_pane','split_tab','merge_panes','duplicate_tab','mute_tab','discard_tab','undo_close','open_pin','pin_native','move_tab'}: return self.reply(400)
-                        if op in {'activate_tab','close_tab','split_tab','duplicate_tab','mute_tab','discard_tab','pin_native','move_tab'} and type(body.get('id')) is not int: return self.reply(400)
+                        if op not in {'activate_tab','close_tab','create_tab','navigate_active','go_back','go_forward','reload','focus_or_open_pinned','focus_browser','new_pane','split_tab','merge_panes','duplicate_tab','mute_tab','discard_tab','undo_close','open_pin','pin_native','move_tab','watch_video'}: return self.reply(400)
+                        if op in {'watch_video','activate_tab','close_tab','split_tab','duplicate_tab','mute_tab','discard_tab','pin_native','move_tab'} and type(body.get('id')) is not int: return self.reply(400)
                         if op=='move_tab' and (type(body.get('index')) is not int or body['index']<0): return self.reply(400)
                         if 'windowId' in body and type(body['windowId']) is not int: return self.reply(400)
                         if 'url' in body and not (web_url(body['url']) or (isinstance(body['url'],str) and body['url'].startswith('chrome://'))): return self.reply(400)

@@ -18,7 +18,7 @@ test('tiles use existing tab identity, target the focused window and merge witho
   }
   global.chrome={
     windows:{
-      getAll:async()=>structuredClone(windows),
+      getAll:async q=>structuredClone(windows.filter(w=>!q?.windowTypes||q.windowTypes.includes(w.type||'normal'))),
       update:async(id,options)=>{if(options.focused) focus(id); return win(id);},
       create:async(options)=>{
         const id=++seq,t=options.tabId?detach(options.tabId):{id:++seq,url:options.url};

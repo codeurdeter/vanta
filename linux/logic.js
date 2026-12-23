@@ -1,9 +1,34 @@
 .pragma library
 // Pure sidebar logic, tested with node (tests/test_logic.js).
 
-// A page floating above the others carries this mark; other floating windows are dialogs and video.
+// A page floating above the others carries this mark. Windows that float by themselves (passwords, file choices,
+// sign-in pages, video) get it too, with a second one: they never belong to the list of tabs.
 function hovering(w) { return (w.tags || []).some(t => /^hover\*?$/.test(t)) }
-function isChrome(w) { return /^(google-chrome|google-chrome-stable)$/i.test(w.class || "") && (!w.floating || hovering(w)) }
+function born(w) { return (w.tags || []).some(t => /^born\*?$/.test(t)) }
+function isChrome(w) { return /^(google-chrome|google-chrome-stable)$/i.test(w.class || "") && (!w.floating || hovering(w) || docked(w)) && !born(w) }
+// Small windows opened by a page (sign-in, payment), as told by the extension.
+function popups(told, clients, map) {
+    const mapped = Object.keys(map).map(k => map[k])
+    return clients.filter(c => isChrome(c) && !c.floating && c.mapped !== false && !mapped.includes(c.address) && (told || []).some(t => chromeTitle(c, t.title)))
+}
+// Floating windows without the mark yet. Menus of old applications are windows too: small, or without a name.
+// A page put at the bottom of the bar waits in a view of its own.
+function docked(c) { return !!c && (c.tags || []).some(t => t.replace(/\*$/, "") === "low") }
+// Pages and terminals follow the width they are given. A game, a video player or a picture only gets smaller.
+function bends(c) { return !!c && !c.xwayland && (isChrome(c) || /^foot(client)?$/i.test(c.class || "")) }
+// Which part of its window a video takes, from 0 to 1. Nothing when most of it is scrolled out of sight.
+function videoPart(v, size) {
+    if (!v || !(v.iw > 0) || !(v.ih > 0) || !size) return null
+    const k = size[0] / v.iw, top = Math.max(0, size[1] - v.ih * k), cut = (a, b, max) => [Math.max(0, a), Math.min(max, b)]
+    const x = cut(v.x * k, (v.x + v.w) * k, size[0]), y = cut(top + v.y * k, top + (v.y + v.h) * k, size[1])
+    const seen = Math.max(0, x[1] - x[0]) * Math.max(0, y[1] - y[0])
+    return seen < .6 * v.w * v.h * k * k ? null : {x: x[0] / size[0], y: y[0] / size[1], w: (x[1] - x[0]) / size[0], h: (y[1] - y[0]) / size[1]}
+}
+// Minutes and seconds, hours when there are some.
+function clock(s) { s = Math.max(0, Math.floor(s || 0)); const two = n => String(n).padStart(2, "0"), h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60; return h ? h + ":" + two(m) + ":" + two(s % 60) : m + ":" + two(s % 60) }
+// Two on each line, the long ones alone.
+function paired(list, long) { const out = []; let free = false; for (const v of list) { if (long(v)) { out.push([v]); free = false } else if (free) { out[out.length - 1].push(v); free = false } else { out.push([v]); free = true } } return out }
+function arrivals(clients) { return clients.filter(c => c.floating && !hovering(c) && !docked(c) && c.mapped !== false && !c.hidden && c.size[0] >= 160 && c.size[1] >= 80 && !(c.xwayland && !c.title)) }
 
 function toUrl(value) {
     const t = value.trim()
@@ -41,6 +66,9 @@ function mapWindows(tabs, clients, previous) {
         if (map[id]) delete used[map[id]]
         take(id, matches[0].address)
     }
+    // Several windows with the same title: the one Chrome calls active is the one that had the focus last.
+    const now = tabs.find(t => t.active), last = focusedClient(chrome)
+    if (now && !map[now.windowId] && last && !used[last.address] && chromeTitle(last, now.title)) take(now.windowId, last.address)
     const freeIds = ids.filter(id => !map[id]), free = chrome.filter(c => !used[c.address])
     if (freeIds.length === 1 && free.length === 1) take(freeIds[0], free[0].address)
     return map
@@ -95,7 +123,7 @@ function buildItems(tabs, clients, map, order) {
     for (const c of clients) {
         if (isChrome(c) && (!known || mapped.includes(c.address) || !tabs.length)) continue
         items.push({key: "w" + c.address, kind: "window", address: c.address, app: c.class || "", title: c.title || c.class || "?", x: c.at[0] * 10000 + c.at[1],
-            hover: hovering(c), kept: hovering(c) && !!c.pinned,
+            hover: hovering(c), born: born(c), kept: hovering(c) && !!c.pinned,
             view: !c.floating && panes[c.workspace.id] > 1 ? c.workspace.id : null,
             shown: c.workspace.id === view || hovering(c) && !!c.pinned, active: !!focused && c.address === focused.address})
     }
@@ -170,7 +198,7 @@ function choices(query, items, apps, actions, files, web) {
     const row = a => ({key: "a" + a.id, kind: "app", text: a.name, app: a})
     const file = f => ({key: "f" + f.path, kind: "file", text: f.name, file: f})
     const q = plainText(query.trim())
-    if (!q) return [{key: "new", kind: "new", text: "New tab"}].concat(apps.map(row))
+    if (!q) return [{key: "new", kind: "new", text: "New tab"}].concat(web && web.talk ? [{key: "talk", kind: "talk", text: web.talk, value: "Claude"}] : [], apps.map(row))
     const total = sum(query)
     if (total !== null) return [{key: "sum", kind: "sum", text: "= " + total, value: total}, {key: "web", kind: "web", text: "Search “" + query.trim() + "”", url: toUrl(query)}]
     const address = toUrl(query), search = address.startsWith("https://www.google.com/search?q=")
@@ -182,10 +210,13 @@ function choices(query, items, apps, actions, files, web) {
     const open = items.filter(i => plainText(i.title + " " + (i.url || "")).includes(q)).map(i => ({key: i.key, kind: "open", text: i.title, item: i}))
     // Already open: go there rather than loading it once more.
     const there = site ? open.filter(o => o.item.kind === "tab" && shortUrl(o.item.url) === site.host).slice(0, 1) : []
+    // A question mark, before or after, is for Claude; otherwise it comes second.
+    const ask = web && web.ask && {key: "ask", kind: "ask", text: "Ask Claude", question: typed.replace(/^\?\s*/, "")}
+    if (ask && typed.startsWith("?")) return ask.question ? [ask] : []
     const main = {key: "web", kind: "web", search: search, text: search ? "Search “" + typed + "”" : "Go to " + typed, url: address}
     const hints = !search ? [] : ((web || {}).hints || []).filter(h => plainText(h.text) !== q).slice(0, 5).map(h => ({key: "s" + h.text, kind: "web", search: !h.url, text: h.text, url: h.url || "https://www.google.com/search?q=" + encodeURIComponent(h.text)}))
     return best.map(row).concat(first.map(file))
-        .concat(there, site ? [site] : [], [main])
+        .concat(there, site ? [site] : [], ask && search && /\S\s*\?$/.test(typed) ? [ask, main] : ask && search && q.length > 2 ? [main, ask] : [main])
         .concat(q.length < 2 ? [] : (actions || []).filter(a => plainText(a.text + " " + a.words).split(/[\s-]+/).some(w => w.startsWith(q)) || plainText(a.text).startsWith(q)).map(a => ({key: "c" + a.id, kind: "action", text: a.text, action: a})))
         .concat(open.filter(o => !there.includes(o)))
         .concat(hints, known.pages)
@@ -336,14 +367,15 @@ function recall(rows, items, known) {
     return {left: left, found: found}
 }
 
-// What is kept of the open rows. Floating windows are dialogs: they do not come back.
+// What is kept of the open rows. Windows that float by themselves do not come back.
 function snapshot(items, homes, clients) {
     const byAddress = {}
     for (const c of clients) byAddress[c.address] = c
-    return items.filter(i => i.kind === "tab" ? i.url && i.url.length < 4096 : byAddress[i.address] && (i.hover || !byAddress[i.address].floating)).map((i, n) => {
+    return items.filter(i => i.kind === "tab" ? i.url && i.url.length < 4096 : byAddress[i.address] && !i.born && (i.hover || i.low || !byAddress[i.address].floating)).map((i, n) => {
         const r = {key: i.key, kind: i.kind, n: n, home: homes[i.key] || ""}
         if (i.kind === "tab") r.url = i.url; else r.app = i.app
         if (i.locked) r.pin = true
+        if (i.low) r.low = i.low
         const own = byAddress[i.address]
         if (i.hover && own) { r.hover = own.at.concat(own.size); if (i.kept) r.kept = true }
         if (i.view === null) return r
@@ -421,3 +453,36 @@ function stretched(area, g, corner, dx, dy) {
     return {x: left ? right - w : g.x, y: top ? bottom - h : g.y, w: w, h: h}
 }
 function within(c, x, y, margin) { return x >= c.at[0] - margin && y >= c.at[1] - margin && x < c.at[0] + c.size[0] + margin && y < c.at[1] + c.size[1] + margin }
+
+// ---- Sound of each application -------------------------------------------------------
+function letters(text) { return plainText(text || "").replace(/[^a-z0-9]+/g, " ").trim() }
+// "Google Chrome" and "Chrome google-chrome org.mpris.MediaPlayer2.chromium.instance12" are the same one.
+function sameApp(stream, player) {
+    const a = letters(stream).split(" ").filter(w => w.length > 2 && !/^(google|mozilla|the|media|player|audio|stream|playback)$/.test(w)), b = letters(player)
+    return a.some(w => b.includes(w))
+}
+// One entry for each application, whatever its number of streams.
+function byApp(nodes) {
+    const found = {}, list = []
+    for (const n of nodes) {
+        const p = n.properties || {}, name = p["application.name"] || n.description || n.nickname || n.name || "?"
+        if (!found[name]) list.push(found[name] = {key: name, name: name, nodes: []})
+        found[name].nodes.push(n)
+    }
+    return list.sort((a, b) => a.name.localeCompare(b.name))
+}
+
+// ---- Claude: one line of JSON for each event --------------------------------------------
+function heard(talk, line) {
+    let e
+    try { e = JSON.parse(line) } catch(x) { return talk }
+    const turns = talk.turns.slice(), last = Object.assign({}, turns[turns.length - 1]), next = Object.assign({}, talk)
+    const ev = e.type === "stream_event" ? e.event || {} : {}
+    if (e.session_id) next.id = e.session_id
+    if (ev.type === "content_block_start" && /tool_use/.test((ev.content_block || {}).type)) { next.doing = "Searching the web…"; last.answer = "" }
+    else if (ev.type === "content_block_delta" && (ev.delta || {}).type === "text_delta") last.answer += ev.delta.text
+    else if (e.type === "result") { next.busy = false; next.failed = !!e.is_error; if (typeof e.result === "string" && e.result) last.answer = e.result; else if (!last.answer) last.answer = "No answer." }
+    else if (!e.session_id) return talk
+    turns[turns.length - 1] = last; next.turns = turns
+    return next
+}

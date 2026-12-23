@@ -88,9 +88,15 @@ class BridgeTest(unittest.TestCase):
                 def ui(path, data=None):
                     req=urllib.request.Request(base+path,data=None if data is None else json.dumps(data).encode(),headers=headers)
                     with urllib.request.urlopen(req,timeout=3) as r: return json.load(r)
-                self.assertEqual(ui('/ui/state'),{'tabs':[{'id':42,'active':True}],'online':True})
+                self.assertEqual(ui('/ui/state'),{'tabs':[{'id':42,'active':True}],'popups':[],'online':True})
+                post('/state',[{'id':42},{'id':7,'title':'Sign in','popup':True}])
+                self.assertEqual([[t['id'] for t in ui('/ui/state')[k]] for k in ('tabs','popups')],[[42],[7]])
                 self.assertEqual(ui('/ui/command',{'op':'go_back'}),{})
                 self.assertEqual(post('/poll',{})['commands'],[{'op':'go_back'}])
+                self.assertEqual(ui('/ui/command',{'op':'watch_video','id':7}),{})
+                self.assertEqual(post('/poll',{})['commands'],[{'op':'watch_video','id':7}])
+                with self.assertRaises(urllib.error.HTTPError) as err: ui('/ui/command',{'op':'watch_video','id':'7'})
+                self.assertEqual(err.exception.code,400)
                 with self.assertRaises(urllib.error.HTTPError) as err: ui('/ui/command',{'op':'bad'})
                 self.assertEqual(err.exception.code,400)
 

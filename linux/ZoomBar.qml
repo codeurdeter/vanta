@@ -6,8 +6,10 @@ Item {
     id: bar
     property int value: 100
     property int wanted: value
+    property real share: 1
     signal picked(int percent)
     implicitHeight: 40
+    Rectangle { anchors.fill: parent; color: "#151519" }
     onValueChanged: if (!strip.pressed) wanted = value
     function at(percent) { return (percent - 50) / 200 * width }
     function step(by) { wanted = Math.max(50, Math.min(250, Math.round(wanted / 5) * 5 + by)); settle.restart() }
@@ -21,8 +23,8 @@ Item {
         onPositionChanged: mouse => { if (pressed) pick(mouse.x) }
         onReleased: if (bar.wanted !== bar.value) bar.picked(bar.wanted)
         onWheel: wheel => bar.step(wheel.angleDelta.y > 0 ? 5 : -5)
-        Rectangle { anchors.fill: parent; color: "#141418" }
-        Rectangle { height: parent.height; width: bar.at(bar.wanted); color: strip.containsMouse || strip.pressed ? "#33333c" : "#26262d" }
+        Rectangle { anchors.fill: parent; color: "#1c1c21" }
+        Rectangle { height: parent.height; width: bar.at(bar.wanted); color: strip.containsMouse || strip.pressed ? "#4a4a53" : "#3a3a42" }
         Repeater {
             model: [75, 100, 125, 150, 175, 200, 225]
             Rectangle { required property int modelData; x: Math.round(bar.at(modelData)); width: 1; height: modelData === 100 ? 26 : modelData % 50 ? 5 : 9; anchors.bottom: parent.bottom; color: modelData === 100 ? "#8b8b94" : "#4a4a53" }

@@ -12,10 +12,14 @@ MouseArea {
     property real faint: 0
     property bool on: false
     property bool centered: false
+    property real share: 1
+    property color ground: "#151519"
+    property color idle: centered ? "#a5a5ae" : "#c4c4cc"
     implicitHeight: 28
     implicitWidth: label.implicitWidth + 16
     hoverEnabled: true
-    readonly property color ink: !enabled ? "#44444c" : on ? "#ffffff" : containsMouse ? "#ffffff" : centered ? "#77777f" : "#c4c4cc"
+    Rectangle { anchors.fill: parent; z: -2; color: area.pressed && area.enabled ? "#3a3a42" : area.on ? "#2b2b33" : area.containsMouse ? "#212127" : area.ground }
+    readonly property color ink: !enabled ? "#44444c" : on || containsMouse ? "#ffffff" : idle
     Text {
         id: mark
         visible: area.glyph !== ""
@@ -37,7 +41,7 @@ MouseArea {
         anchors { left: parent.left; right: info.left; top: parent.top; bottom: parent.bottom; leftMargin: mark.visible || picture.visible ? 28 : area.centered ? 0 : 8 }
         horizontalAlignment: area.centered ? Text.AlignHCenter : Text.AlignLeft
         verticalAlignment: Text.AlignVCenter
-        text: area.text; elide: Text.ElideRight; font { pixelSize: 12; weight: area.on ? Font.DemiBold : Font.Normal } color: area.ink
+        text: area.text; elide: Text.ElideRight; font { pixelSize: 12; weight: Font.Normal } color: area.ink
     }
     Text {
         id: info

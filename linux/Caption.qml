@@ -1,4 +1,4 @@
 import QtQuick
-import QtQuick.Layouts
 
-Text { Layout.fillWidth: true; Layout.topMargin: 6; leftPadding: 8; rightPadding: 8; height: 20; font.pixelSize: 11; color: "#6b6b75"; elide: Text.ElideRight; textFormat: Text.PlainText }
+// Name of a group of blocks.
+Text { height: Px.at(24); leftPadding: 8; rightPadding: 8; verticalAlignment: Text.AlignVCenter; font.pixelSize: 11; color: "#8b8b94"; elide: Text.ElideRight; textFormat: Text.PlainText }

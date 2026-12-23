@@ -8,6 +8,51 @@ const chrome = (address,title,ws,focus,x=0) => ({address,class:'google-chrome',t
 const foot = (address,ws,focus,x=0) => ({address,class:'foot',title:'shell',workspace:{id:ws},focusHistoryID:focus,at:[x,0],floating:false,mapped:true});
 const tab = (id,windowId,title,paneActive,index=0) => ({id,windowId,title,paneActive,index,url:'https://example.com/'+id});
 
+test('two Chrome windows with the same title are told apart by the focus', () => {
+  const tabs=[tab(1,10,'Same',true),{...tab(2,20,'Same',true),active:true}], w=[chrome('0xa','Same',1,3),chrome('0xb','Same',2,0)];
+  assert.deepEqual(plain(L.mapWindows(tabs,w,{})),{10:'0xa',20:'0xb'});
+  assert.deepEqual(plain(L.mapWindows([tabs[0],{...tabs[1],active:false}],w,{})),{});
+});
+test('windows that float by themselves join the floating pages', () => {
+  const dialog={address:'0xd',class:'xdg-desktop-portal-gtk',title:'Open File',workspace:{id:1},focusHistoryID:0,at:[500,200],size:[800,500],floating:true,mapped:true};
+  assert.equal(L.arrivals([dialog,foot('0xf',1,1)]).length,1);
+  assert.equal(L.arrivals([{...dialog,tags:['hover','born']}]).length,0);
+  assert.equal(L.arrivals([{...dialog,size:[90,40]},{...dialog,xwayland:true,title:''},{...dialog,mapped:false}]).length,0);
+  const items=L.buildItems([],[{...dialog,tags:['hover','born']},foot('0xf',1,1)],{},[]);
+  assert.deepEqual(plain(items.map(i=>[i.key,i.hover,!!i.born])),[['w0xf',false,false],['w0xd',true,true]]);
+  assert.equal(L.snapshot(items,{},[{...dialog,tags:['hover','born']},foot('0xf',1,1)]).length,1);
+});
+test('small windows of a page are recognised by the name the extension gives', () => {
+  const w=[chrome('0xa','Mail',1,1),chrome('0xp','Sign in',2,0)], told=[{id:5,windowId:50,title:'Sign in',popup:true}];
+  assert.deepEqual(plain(L.popups(told,w,{10:'0xa'}).map(c=>c.address)),['0xp']);
+  assert.equal(L.popups([],w,{10:'0xa'}).length,0); assert.equal(L.popups(undefined,w,{}).length,0);
+  assert.equal(L.popups(told,[w[0],{...w[1],floating:true,tags:['hover','born']}],{10:'0xa'}).length,0);
+});
+test('questions for Claude', () => {
+  const ask=q=>plain(L.choices(q,[],[],[],[],{ask:true})).map(c=>c.kind);
+  assert.deepEqual(ask('? why'),['ask']);
+  assert.deepEqual(ask('why is it so?'),['ask','web']);
+  assert.deepEqual(ask('weather paris').slice(0,2),['web','ask']);
+  assert.deepEqual(ask('claude.ai'),['web']);
+  assert.ok(!plain(L.choices('why?',[],[],[],[],{})).some(c=>c.kind==='ask'));
+  assert.equal(L.choices('? why',[],[],[],[],{ask:true})[0].question,'why');
+});
+test('an answer is put together from its events', () => {
+  let t={id:'',busy:true,doing:'…',turns:[{question:'q',answer:''}]};
+  const say=e=>t=L.heard(t,JSON.stringify(e));
+  say({type:'system',subtype:'init',session_id:'s1'});
+  say({type:'stream_event',event:{type:'content_block_delta',delta:{type:'text_delta',text:'Hel'}}});
+  say({type:'stream_event',event:{type:'content_block_delta',delta:{type:'text_delta',text:'lo'}}});
+  assert.equal(t.turns[0].answer,'Hello'); assert.ok(t.busy); assert.equal(t.id,'s1');
+  t=L.heard(t,'not json'); say({type:'result',is_error:false,result:'Hello.',session_id:'s1'});
+  assert.equal(t.turns[0].answer,'Hello.'); assert.ok(!t.busy);
+});
+test('the sound of an application is found from its player', () => {
+  assert.ok(L.sameApp('Google Chrome','Chrome google-chrome org.mpris.MediaPlayer2.chromium.instance12'));
+  assert.ok(L.sameApp('Firefox','Mozilla Firefox firefox'));
+  assert.ok(!L.sameApp('Firefox','Chrome google-chrome')); assert.ok(!L.sameApp('Audio stream','Media Player vlc'));
+  assert.deepEqual(plain(L.byApp([{name:'b',properties:{'application.name':'B'}},{name:'a'},{name:'b2',properties:{'application.name':'B'}}]).map(a=>[a.name,a.nodes.length])),[['a',1],['B',2]]);
+});
 test('addresses, hosts and searches', () => {
   assert.equal(L.toUrl('claude.ai'),'https://claude.ai');
   assert.equal(L.toUrl('localhost:3000/x'),'http://localhost:3000/x');
@@ -196,4 +241,26 @@ test('a floating page is resized from any corner, the opposite one stays', () =>
   assert.deepEqual(plain(L.stretched(area,g,'lt',50,20)),{x:550,y:220,w:550,h:380});
   assert.deepEqual(plain(L.stretched(area,g,'lb',900,-900)),{x:840,y:200,w:260,h:140});
   assert.equal(L.within({at:[500,200],size:[600,400]},495,300,10),true); assert.equal(L.within({at:[500,200],size:[600,400]},480,300,10),false);
+});
+test('a page at the bottom of the bar: mapped like the others, remembered, never adopted as a dialog', () => {
+  const low={...chrome('0xb','Film',-97,1),floating:true,tags:['low'],size:[512,384]}, main={...chrome('0xa','Mail',1,0),size:[1300,860]};
+  const tabs=[{id:1,windowId:10,title:'Mail',url:'https://m',paneActive:true,index:0},{id:2,windowId:20,title:'Film',url:'https://f',paneActive:true,index:0}];
+  const map=L.mapWindows(tabs,[main,low],{});
+  assert.equal(map[20],'0xb'); assert.equal(L.arrivals([main,low]).length,0);
+  const items=L.buildItems(tabs,[main,low],map,[]); items.find(i=>i.id===2).low=120;
+  assert.equal(items.find(i=>i.id===2).shown,false);
+  assert.equal(plain(L.snapshot(items,{},[main,low])).find(r=>r.url==='https://f').low,120);
+  // Text follows the width; a game or a player only gets smaller.
+  assert.equal(L.bends(low),true); assert.equal(L.bends(foot('0xc',1,2)),true); assert.equal(L.bends({class:'mpv'}),false); assert.equal(L.bends({class:'hearthstone.exe',xwayland:true}),false);
+});
+test('the video of a page alone: its place in the window, nothing when it is out of sight', () => {
+  assert.deepEqual(plain(L.videoPart({x:60,y:120,w:800,h:450,iw:1280,ih:800},[1280,800])),{x:.046875,y:.15,w:.625,h:.5625});
+  // Page zoomed twice, under a title bar of 40.
+  assert.deepEqual(plain(L.videoPart({x:0,y:0,w:640,h:360,iw:640,ih:400},[1280,840])),{x:0,y:40/840,w:1,h:720/840});
+  assert.equal(L.videoPart({x:0,y:-400,w:800,h:450,iw:1280,ih:800},[1280,800]),null);
+  assert.equal(L.videoPart(null,[1280,800]),null); assert.equal(L.videoPart({x:0,y:0,w:9,h:9,iw:0,ih:0},[1280,800]),null);
+});
+test('time of a player, and short lines two by two', () => {
+  assert.equal(L.clock(0),'0:00'); assert.equal(L.clock(75.9),'1:15'); assert.equal(L.clock(3725),'1:02:05'); assert.equal(L.clock(NaN),'0:00');
+  assert.deepEqual(plain(L.paired(['a','b','LONG','c'],v=>v.length>1)),[['a','b'],['LONG'],['c']]);
 });

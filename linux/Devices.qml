@@ -1,18 +1,17 @@
 import QtQuick
-import QtQuick.Layouts
 import Quickshell
 import Quickshell.Io
 import Quickshell.Bluetooth
 
 // Bluetooth page: one click connects, disconnects or pairs.
-ColumnLayout {
+Stack {
     id: page
     property bool sub: false
+    property real room: 500
     signal back()
     signal closed()
     signal menu(var actions, var source)
     signal advanced()
-    spacing: 0
     readonly property var adapter: Bluetooth.defaultAdapter
     readonly property bool powered: !!adapter && adapter.enabled
     // Devices that never gave a name are beacons and neighbours: not worth a row.
@@ -35,17 +34,17 @@ ColumnLayout {
     }
     Head {
         text: page.adapter ? "Bluetooth" : "No Bluetooth"; value: page.powered && page.adapter.discovering ? "searching…" : ""; sub: page.sub; onBack: page.back(); onClosed: page.closed()
-        Glyph { implicitWidth: 32; implicitHeight: 32; visible: !!page.adapter; glyph: "\uf011"; on: page.powered; onClicked: page.adapter.enabled = !page.adapter.enabled }
+        Tool { width: Px.at(32); height: Px.at(32); visible: !!page.adapter; glyph: "\uf011"; on: page.powered; onClicked: page.adapter.enabled = !page.adapter.enabled }
     }
     ListView {
-        Layout.fillWidth: true; Layout.fillHeight: true; Layout.preferredHeight: 224
+        height: Px.at(Math.min(224, page.room - y - 30)); spacing: Px.gap
         clip: true; boundsBehavior: Flickable.StopAtBounds
         model: ScriptModel { values: page.list }
         delegate: Line {
             id: line
             required property var modelData
             readonly property bool busy: page.pairing === modelData.address || modelData.state === BluetoothDeviceState.Connecting || modelData.state === BluetoothDeviceState.Disconnecting
-            width: ListView.view.width; acceptedButtons: Qt.LeftButton | Qt.RightButton
+            width: ListView.view.width; height: Px.at(28); acceptedButtons: Qt.LeftButton | Qt.RightButton
             glyph: /headset|headphone|audio/.test(modelData.icon) ? "\uf025" : /mouse/.test(modelData.icon) ? "\uf8cc" : /keyboard/.test(modelData.icon) ? "\uf11c" : /phone/.test(modelData.icon) ? "\uf3cd" : /gaming/.test(modelData.icon) ? "\uf11b" : "\uf111"
             text: modelData.name; on: modelData.connected
             value: busy ? "…" : modelData.connected ? (modelData.batteryAvailable ? Math.round(modelData.battery * 100) + " %" : "connected") : modelData.paired ? "" : "new"
@@ -53,5 +52,5 @@ ColumnLayout {
         }
     }
     Caption { visible: page.problem !== ""; text: page.problem; color: "#ffffff" }
-    Line { Layout.fillWidth: true; implicitHeight: 24; glyph: "\uf11c"; text: "Pair with a code"; onClicked: page.advanced() }
+    Line { glyph: "\uf11c"; text: "Pair with a code"; onClicked: page.advanced() }
 }

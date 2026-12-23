@@ -31,13 +31,57 @@ async function icon({url,favIconUrl}) {
     icons.set(favIconUrl,data); return data;
   } catch {return '';}
 }
+// A page put at the bottom of the sidebar shows its video alone. Only that page is looked into, only when the sidebar
+// asks, and nothing leaves it but the place and the size of the picture.
+let watched=0, place=null;
+function lookForVideo() {
+  if(globalThis.vantaLook) return globalThis.vantaLook();
+  let last='', timer=0;
+  const tell=()=>{
+    clearTimeout(timer);
+    let best=null, area=160*90;
+    for(const v of document.querySelectorAll('video')) {
+      const r=v.getBoundingClientRect();
+      if(v.readyState<1 || !v.videoWidth || r.width*r.height<area) continue;
+      // Without the black bands around the picture.
+      const k=Math.min(r.width/v.videoWidth,r.height/v.videoHeight), w=v.videoWidth*k, h=v.videoHeight*k;
+      area=r.width*r.height; best={x:r.left+(r.width-w)/2,y:r.top+(r.height-h)/2,w,h};
+    }
+    if(best) {for(const k in best) best[k]=Math.round(best[k]); best.iw=innerWidth; best.ih=innerHeight;}
+    const now=JSON.stringify(best);
+    try {if(now!==last) {last=now; chrome.runtime.sendMessage({video:best}).catch(()=>{});}} catch {return;}
+    timer=setTimeout(tell,1000);
+  };
+  globalThis.vantaLook=()=>{last='';tell();}; tell();
+}
+async function watchVideo(id) {
+  if(watched!==id) place=null;
+  watched=id;
+  if(id) try {await chrome.scripting.executeScript({target:{tabId:id,allFrames:true},func:lookForVideo});} catch {}
+}
+// A player inside a frame gives its place in that frame: added to the place of the frame, found by its size.
+async function videoPlace(video, sender) {
+  if(sender.tab?.id!==watched) return;
+  if(video && sender.frameId) {
+    const [found]=await chrome.scripting.executeScript({target:{tabId:watched},args:[video.iw,video.ih],func:(w,h)=>{
+      const f=[...document.querySelectorAll('iframe')].find(f=>Math.abs(f.clientWidth-w)<2 && Math.abs(f.clientHeight-h)<2), r=f?.getBoundingClientRect();
+      return r && {x:Math.round(r.left+f.clientLeft),y:Math.round(r.top+f.clientTop),iw:innerWidth,ih:innerHeight};
+    }}).catch(()=>[]);
+    if(!found?.result) return;
+    video={...video,x:video.x+found.result.x,y:video.y+found.result.y,iw:found.result.iw,ih:found.result.ih};
+  } else if(!video && (sender.frameId || place?.frame)) return;
+  place=video && {...video,frame:sender.frameId?1:0};
+}
 async function state() {
   const wins=await browserWindows(), focusedId=lastWindowId;
   for(const w of wins) hideStrip(w);
-  return Promise.all(wins.flatMap(w=>(w.tabs||[]).map(async t=>({
+  // Small windows opened by a page (sign-in, payment) are told apart: the sidebar lets them float.
+  const small=(await chrome.windows.getAll({windowTypes:['popup'],populate:true})).filter(w=>!w.incognito).flatMap(w=>(w.tabs||[]).map(t=>({id:t.id,windowId:w.id,title:t.title,url:t.url,popup:true})));
+  const tabs=await Promise.all(wins.flatMap(w=>(w.tabs||[]).map(async t=>({
     id:t.id,title:t.title,url:t.url,favIconUrl:await icon(t),active:t.active&&w.id===focusedId,paneActive:t.active,
-    windowId:w.id,audible:t.audible,discarded:t.discarded,index:t.index,pinned:t.pinned,muted:!!t.mutedInfo?.muted
+    windowId:w.id,audible:t.audible,discarded:t.discarded,index:t.index,pinned:t.pinned,muted:!!t.mutedInfo?.muted,loading:t.status==='loading',...(t.id===watched && place && {video:place})
   }))));
+  return tabs.concat(small);
 }
 async function focus(id) {
   await chrome.windows.update(id,{focused:true});
@@ -50,6 +94,7 @@ async function activate(tab) {
 async function execute(c) {
   // The compositor has already shown the window: only its page is left to change.
   if(c.op==='activate_tab' && c.quick) { lastWindowId=(await chrome.tabs.update(c.id,{active:true})).windowId; return; }
+  if(c.op==='watch_video') return watchVideo(c.id);
   const wins=await browserWindows(), w=wins.find(w=>w.id===lastWindowId);
   const tabs=wins.flatMap(w=>w.tabs||[]), active=w?.tabs?.find(t=>t.active), selected=tabs.find(t=>t.id===c.id);
   if(c.op==='new_pane' || (!w && ['create_tab','focus_browser','focus_or_open_pinned'].includes(c.op))) {
@@ -152,7 +197,8 @@ if(typeof module!=='undefined' && module.exports) {
 } else {
   const schedule=()=>{clearTimeout(debounceTimer);debounceTimer=setTimeout(publish,20);};
   for(const event of ['onCreated','onRemoved','onActivated','onMoved','onAttached','onDetached','onReplaced']) chrome.tabs[event].addListener(schedule);
-  chrome.tabs.onUpdated.addListener((id,change)=>{if(['title','url','favIconUrl','audible','mutedInfo','discarded','pinned'].some(k=>k in change))schedule();});
+  chrome.runtime.onMessage.addListener((m,sender)=>{if(sender.id===chrome.runtime.id && 'video' in m) videoPlace(m.video,sender).then(schedule);});
+  chrome.tabs.onUpdated.addListener((id,change)=>{if(id===watched && change.status) {if(change.status==='loading') place=null; else watchVideo(id);}if(['status','title','url','favIconUrl','audible','mutedInfo','discarded','pinned'].some(k=>k in change))schedule();});
   for(const event of ['onCreated','onRemoved','onFocusChanged']) chrome.windows[event].addListener(schedule);
   chrome.windows.onBoundsChanged?.addListener(hideStrip);
   chrome.alarms.create('vanta',{periodInMinutes:0.5});

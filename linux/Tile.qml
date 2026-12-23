@@ -7,13 +7,15 @@ MouseArea {
     property string text
     property bool on: false
     property bool warn: false
-    implicitWidth: 60; implicitHeight: 40
+    property real share: 1
+    implicitWidth: 60; implicitHeight: 44
     hoverEnabled: true
-    readonly property color ink: warn || on ? "#ffffff" : containsMouse ? "#c4c4cc" : "#77777f"
+    Rectangle { anchors.fill: parent; z: -1; color: tile.pressed ? "#3a3a42" : tile.on || tile.warn ? "#2b2b33" : tile.containsMouse ? "#212127" : "#151519" }
+    readonly property color ink: warn || on ? "#ffffff" : containsMouse ? "#ffffff" : "#a5a5ae"
     Text {
-        anchors.horizontalCenter: parent.horizontalCenter; y: 7
+        anchors.horizontalCenter: parent.horizontalCenter; y: 8
         text: tile.glyph; color: tile.ink
         font { family: "Font Awesome 6 Free"; styleName: "Solid"; weight: Font.Black; pixelSize: 13 }
     }
-    Text { anchors.horizontalCenter: parent.horizontalCenter; y: 24; text: tile.text; color: tile.ink; font { pixelSize: 10; weight: tile.warn || tile.on ? Font.DemiBold : Font.Normal } }
+    Text { anchors.horizontalCenter: parent.horizontalCenter; y: 26; text: tile.text; color: tile.ink; font { pixelSize: 10 } }
 }

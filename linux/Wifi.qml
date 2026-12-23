@@ -1,19 +1,18 @@
 import QtQuick
-import QtQuick.Layouts
 import Quickshell
 import Quickshell.Io
 import Quickshell.Networking
 
 // Wi-Fi page: one click joins a known or open network, a protected one asks for its password.
-ColumnLayout {
+Stack {
     id: page
     property bool sub: false
+    property real room: 500
     signal back()
     signal closed()
     signal typing(bool on)
     signal menu(var actions, var source)
     signal advanced()
-    spacing: 0
     readonly property var card: Networking.devices.values.find(d => d.type === DeviceType.Wifi) || null
     // Coarse steps of strength, so that rows do not move under the pointer.
     readonly property var list: !card || !Networking.wifiEnabled ? [] : card.networks.values.filter(n => n.name).sort((a, b) => b.connected - a.connected || b.known - a.known || Math.round(b.signalStrength * 3) - Math.round(a.signalStrength * 3) || a.name.localeCompare(b.name))
@@ -42,22 +41,22 @@ ColumnLayout {
 
     Head {
         text: page.card ? "Wi-Fi" : "No Wi-Fi card"; value: Networking.wifiHardwareEnabled ? "" : "switched off on the computer"; sub: page.sub; onBack: page.back(); onClosed: page.closed()
-        Glyph { implicitWidth: 32; implicitHeight: 32; visible: !!page.card; glyph: "\uf011"; on: Networking.wifiEnabled; onClicked: Networking.wifiEnabled = !Networking.wifiEnabled }
+        Tool { width: Px.at(32); height: Px.at(32); visible: !!page.card; glyph: "\uf011"; on: Networking.wifiEnabled; onClicked: Networking.wifiEnabled = !Networking.wifiEnabled }
     }
     ListView {
         // Always the same height: networks come and go while one is being aimed at.
-        Layout.fillWidth: true; Layout.fillHeight: true; Layout.preferredHeight: 336
+        height: Px.at(Math.min(336, page.room - y - 30)); spacing: Px.gap
         clip: true; boundsBehavior: Flickable.StopAtBounds
         model: ScriptModel { values: page.list }
         delegate: Column {
             id: row
             required property var modelData
             readonly property bool asked: page.asking === modelData.name
-            width: ListView.view.width
+            width: ListView.view.width; spacing: Px.gap
             onAskedChanged: if (asked) password.forceActiveFocus()
             Line {
                 id: line
-                width: parent.width; acceptedButtons: Qt.LeftButton | Qt.RightButton
+                width: parent.width; height: Px.at(28); acceptedButtons: Qt.LeftButton | Qt.RightButton
                 glyph: "\uf1eb"; faint: 1 - row.modelData.signalStrength
                 text: row.modelData.name; on: row.modelData.connected
                 value: row.modelData.stateChanging || page.joining === row.modelData.name ? "connecting…" : row.modelData.connected ? "connected" : row.modelData.known ? "saved" : page.open(row.modelData) ? "open" : ""
@@ -67,22 +66,22 @@ ColumnLayout {
                     page.menu(n.known ? a.concat([["Forget", () => n.forget()]]) : a, line)
                 }
             }
-            RowLayout {
-                visible: row.asked; width: parent.width; spacing: 0
+            Cells {
+                visible: row.asked; width: parent.width
                 Field {
                     id: password
                     property bool shown: false
-                    Layout.fillWidth: true; Layout.preferredHeight: 28; hint: "Password"
+                    hint: "Password"
                     echoMode: shown ? TextInput.Normal : TextInput.Password
                     inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
                     onActiveFocusChanged: page.typing(activeFocus)
                     onAccepted: if (text.length >= 8) { page.send(row.modelData.name, text); text = "" } else page.problem = "At least 8 characters"
                     Keys.onEscapePressed: { text = ""; page.asking = ""; page.typing(false) }
                 }
-                Glyph { glyph: password.shown ? "\uf070" : "\uf06e"; onClicked: password.shown = !password.shown }
+                Tool { glyph: password.shown ? "\uf070" : "\uf06e"; onClicked: password.shown = !password.shown }
             }
             Caption { visible: row.asked && page.problem !== ""; width: parent.width; text: page.problem; color: "#ffffff" }
         }
     }
-    Line { Layout.fillWidth: true; implicitHeight: 24; glyph: "\uf120"; text: "Advanced"; onClicked: page.advanced() }
+    Line { glyph: "\uf120"; text: "Advanced"; onClicked: page.advanced() }
 }
