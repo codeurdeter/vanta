@@ -31,16 +31,16 @@ Column {
     function move(by) { const to = Math.max(0, Math.min(length - 1, place + by)); if (inPage) told({time: to}); else player.position = to }
     readonly property bool movable: length > 0 && (inPage || !!player && player.canSeek)
     readonly property int step: width < 300 ? 26 : 31
-    component Key: Tool { bare: true; size: 12; idle: deck.ink; implicitWidth: deck.step }
+    component Key: Tool { bare: true; size: 16; idle: deck.ink; implicitWidth: deck.step }
     // The volume is the one of the video itself, the same slider as in its page. Without one, the volume of the program.
     Cells {
         width: parent.width
-        Key { visible: deck.buttons; enabled: deck.player ? deck.player.canGoPrevious : deck.inPage && !!deck.sound.steps; glyph: "\uf048"; onClicked: deck.player ? deck.player.previous() : deck.told({step: -1}) }
-        Key { visible: deck.buttons; enabled: deck.inPage || !!deck.player && deck.player.canTogglePlaying; size: 14; glyph: deck.going ? "\uf04c" : "\uf04b"; onClicked: deck.inPage ? deck.told({play: !deck.going}) : deck.player.togglePlaying() }
-        Key { visible: deck.buttons; enabled: deck.player ? deck.player.canGoNext : deck.inPage && !!deck.sound.steps; glyph: "\uf051"; onClicked: deck.player ? deck.player.next() : deck.told({step: 1}) }
+        Key { visible: deck.buttons; enabled: deck.player ? deck.player.canGoPrevious : deck.inPage && !!deck.sound.steps; glyph: "skip-back"; onClicked: deck.player ? deck.player.previous() : deck.told({step: -1}) }
+        Key { visible: deck.buttons; enabled: deck.inPage || !!deck.player && deck.player.canTogglePlaying; size: 18; glyph: deck.going ? "pause" : "play"; onClicked: deck.inPage ? deck.told({play: !deck.going}) : deck.player.togglePlaying() }
+        Key { visible: deck.buttons; enabled: deck.player ? deck.player.canGoNext : deck.inPage && !!deck.sound.steps; glyph: "skip-forward"; onClicked: deck.player ? deck.player.next() : deck.told({step: 1}) }
         Key { visible: deck.movable; word: "\u221210"; onClicked: deck.move(-10) }
         Key { visible: deck.movable; word: "+30"; onClicked: deck.move(30) }
-        Key { visible: deck.strip; size: 13; glyph: volume.off ? "\uf6a9" : "\uf028"; onClicked: if (deck.muted || deck.tab && !deck.sound) deck.silenced(); else if (deck.sound) deck.told({mute: !deck.sound.muted}); else if (deck.audio) { const m = !deck.audio.muted; deck.nodes.forEach(n => n.audio.muted = m) } }
+        Key { visible: deck.strip; size: 16; glyph: volume.off ? "volume-x" : "volume-2"; onClicked: if (deck.muted || deck.tab && !deck.sound) deck.silenced(); else if (deck.sound) deck.told({mute: !deck.sound.muted}); else if (deck.audio) { const m = !deck.audio.muted; deck.nodes.forEach(n => n.audio.muted = m) } }
         Track {
             id: volume
             readonly property real share: 1

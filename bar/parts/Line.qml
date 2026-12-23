@@ -20,25 +20,22 @@ MouseArea {
     hoverEnabled: true
     Rectangle { anchors.fill: parent; z: -2; color: area.pressed && area.enabled ? "#3a3a42" : area.on ? "#2b2b33" : area.containsMouse ? "#212127" : area.ground }
     readonly property color ink: !enabled ? "#44444c" : on || containsMouse ? "#ffffff" : idle
-    Text {
+    Sign {
         id: mark
         visible: area.glyph !== ""
-        width: 28; height: parent.height
-        horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
-        text: area.glyph
-        font { family: "Font Awesome 6 Free"; styleName: "Solid"; weight: Font.Black; pixelSize: 12 }
+        width: 32; height: parent.height; name: area.glyph; size: 16
         color: area.ink; opacity: 1 - .75 * Math.max(0, Math.min(1, area.faint))
     }
     Icon {
         id: picture
         visible: area.icon !== ""
-        x: 6; anchors.verticalCenter: parent.verticalCenter
+        x: 8; anchors.verticalCenter: parent.verticalCenter
         width: 16; height: 16; sourceSize: Qt.size(32, 32)
         source: area.icon
     }
     Text {
         id: label
-        anchors { left: parent.left; right: info.left; top: parent.top; bottom: parent.bottom; leftMargin: mark.visible || picture.visible ? 28 : area.centered ? 0 : 8 }
+        anchors { left: parent.left; right: info.left; top: parent.top; bottom: parent.bottom; leftMargin: mark.visible || picture.visible ? 32 : area.centered ? 0 : 8 }
         horizontalAlignment: area.centered ? Text.AlignHCenter : Text.AlignLeft
         verticalAlignment: Text.AlignVCenter
         text: area.text; elide: Text.ElideRight; font { pixelSize: 12; weight: Font.Normal } color: area.ink

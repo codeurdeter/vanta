@@ -24,7 +24,7 @@ MouseArea {
     // White until it has been left alone for a while.
     Rectangle { width: 2; height: parent.height; color: note.urgent || !note.small ? "#ffffff" : "#3a3a42" }
     Icon { id: icon; x: 8; y: 6; width: 16; height: 16; sourceSize: Qt.size(32, 32); fillMode: Image.PreserveAspectCrop; source: note.picture; asynchronous: true }
-    Text { visible: icon.status !== Image.Ready; x: 8; y: 6; width: 16; height: 16; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; text: "\uf0f3"; color: "#6b6b75"; font { family: "Font Awesome 6 Free"; styleName: "Solid"; weight: Font.Black; pixelSize: 11 } }
+    Sign { visible: icon.status !== Image.Ready; x: 8; y: 6; width: 16; height: 16; name: "bell"; size: 16; color: "#6b6b75" }
     Text {
         id: title
         x: 30; height: 28; verticalAlignment: Text.AlignVCenter
@@ -37,7 +37,7 @@ MouseArea {
         id: corner
         anchors.right: parent.right; width: 30; height: 28
         Text { visible: !cross.visible; anchors { fill: parent; rightMargin: 8 } horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; text: note.age; color: "#6b6b75"; font { pixelSize: 11; features: ({tnum: 1}) } }
-        Glyph { id: cross; visible: note.containsMouse || containsMouse || note.age === ""; anchors.fill: parent; size: 12; glyph: "\uf00d"; idle: "#c4c4cc"; onClicked: note.entry.dismiss() }
+        Glyph { id: cross; visible: note.containsMouse || containsMouse || note.age === ""; anchors.fill: parent; size: 16; glyph: "x"; idle: "#c4c4cc"; onClicked: note.entry.dismiss() }
     }
     Column {
         id: words

@@ -20,7 +20,7 @@ Stack {
     function label(n) { return (n.nickname && n.description && n.description.length > 34 ? n.nickname : n.description || n.nickname || n.name).replace(/^Built-in Audio /, "Built-in ") }
     Head {
         text: "Sound"; sub: page.sub; onBack: page.back(); onClosed: page.closed()
-        Tool { visible: !!page.sink; width: Px.at(32); height: Px.at(32); glyph: page.silent ? "\uf6a9" : "\uf028"; on: page.silent; onClicked: page.sink.audio.muted = !page.sink.audio.muted }
+        Tool { visible: !!page.sink; width: Px.at(32); height: Px.at(32); glyph: page.silent ? "volume-x" : "volume-2"; on: page.silent; onClicked: page.sink.audio.muted = !page.sink.audio.muted }
     }
     Repeater {
         model: ScriptModel { values: page.rest; objectProp: "key" }
@@ -32,15 +32,15 @@ Stack {
         }
     }
     Caption { visible: page.outputs.length > 0; text: "Goes to" }
-    Repeater { model: page.outputs; delegate: Line { required property var modelData; glyph: /bluez|headphone|headset/i.test(modelData.name) ? "\uf025" : /hdmi|displayport/i.test(modelData.name) ? "\uf26c" : "\uf028"; text: page.label(modelData); on: modelData === Pipewire.defaultAudioSink; onClicked: Pipewire.preferredDefaultAudioSink = modelData } }
+    Repeater { model: page.outputs; delegate: Line { required property var modelData; glyph: /bluez|headphone|headset/i.test(modelData.name) ? "headphones" : /hdmi|displayport/i.test(modelData.name) ? "picture-in-picture-2" : "volume-2"; text: page.label(modelData); on: modelData === Pipewire.defaultAudioSink; onClicked: Pipewire.preferredDefaultAudioSink = modelData } }
     Caption { visible: !!page.mic; text: "Microphone" }
     Level {
         readonly property var audio: page.mic ? page.mic.audio : null
         visible: !!audio
-        glyph: audio && audio.muted ? "\uf131" : "\uf130"; off: !!audio && audio.muted; value: audio ? audio.volume * 100 : 0
+        glyph: audio && audio.muted ? "mic-off" : "mic"; off: !!audio && audio.muted; value: audio ? audio.volume * 100 : 0
         onTyping: on => page.typing(on)
         onTapped: audio.muted = !audio.muted
         onPicked: v => { audio.muted = false; audio.volume = v / 100 }
     }
-    Repeater { model: page.inputs.length > 1 ? page.inputs : []; delegate: Line { required property var modelData; glyph: "\uf130"; text: page.label(modelData); on: modelData === page.mic; onClicked: Pipewire.preferredDefaultAudioSource = modelData } }
+    Repeater { model: page.inputs.length > 1 ? page.inputs : []; delegate: Line { required property var modelData; glyph: "mic"; text: page.label(modelData); on: modelData === page.mic; onClicked: Pipewire.preferredDefaultAudioSource = modelData } }
 }

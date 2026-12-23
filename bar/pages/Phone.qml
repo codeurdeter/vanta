@@ -29,7 +29,7 @@ Stack {
             readonly property bool ready: modelData.paired && modelData.near
             Line {
                 id: name
-                implicitHeight: 32; glyph: phone.modelData.type === "tablet" ? "\uf3fa" : phone.modelData.type === "phone" ? "\uf3cd" : "\uf109"; text: phone.modelData.name; on: phone.ready
+                implicitHeight: 32; glyph: phone.modelData.type === "tablet" ? "tablet" : phone.modelData.type === "phone" ? "smartphone" : "laptop"; text: phone.modelData.name; on: phone.ready
                 acceptedButtons: Qt.LeftButton | Qt.RightButton
                 value: phone.ready ? (phone.modelData.charge >= 0 ? phone.modelData.charge + " %" + (phone.modelData.charging ? " +" : "") : "") : phone.modelData.paired ? "away" : phone.modelData.asks ? "accept" : phone.modelData.asked ? "waiting…" : "pair"
                 onClicked: mouse => {
@@ -40,9 +40,9 @@ Stack {
             Text { visible: phone.modelData.code !== ""; leftPadding: 28; bottomPadding: 4; text: "Same code on the phone? " + phone.modelData.code; color: "#c4c4cc"; font.pixelSize: 12; wrapMode: Text.Wrap; textFormat: Text.PlainText }
             Cells {
                 visible: phone.ready
-                Tile { glyph: "\uf0f3"; text: "Ring"; onClicked: page.tell("ring", phone.modelData) }
-                Tile { glyph: "\uf0ac"; text: "Send page"; enabled: /^https?:/.test(page.url); onClicked: page.tell("page", phone.modelData, page.url) }
-                Tile { glyph: "\uf15b"; text: "Send files"; onClicked: page.tell("file", phone.modelData) }
+                Tile { glyph: "bell"; text: "Ring"; onClicked: page.tell("ring", phone.modelData) }
+                Tile { glyph: "globe"; text: "Send page"; enabled: /^https?:/.test(page.url); onClicked: page.tell("page", phone.modelData, page.url) }
+                Tile { glyph: "file"; text: "Send files"; onClicked: page.tell("file", phone.modelData) }
             }
         }
     }

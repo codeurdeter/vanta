@@ -4,18 +4,11 @@ import QtQuick
 MouseArea {
     id: area
     property string glyph
-    property string badge: ""
     property bool on: false
-    property int size: 12
+    property int size: 16
     property color idle: "#8b8b94"
     implicitWidth: 28
     implicitHeight: 28
     hoverEnabled: true
-    Text {
-        anchors.centerIn: parent
-        text: area.glyph
-        font { family: "Font Awesome 6 Free"; styleName: "Solid"; weight: Font.Black; pixelSize: area.size }
-        color: !area.enabled ? "#34343b" : area.on ? "#ffffff" : area.containsMouse ? "#d4d4da" : area.idle
-    }
-    Text { visible: area.badge !== ""; x: parent.width / 2 + 5; y: parent.height / 2 - 12; text: area.badge; color: "#ffffff"; font { pixelSize: 9; weight: Font.Bold } }
+    Sign { anchors.centerIn: parent; name: area.glyph; size: area.size; color: !area.enabled ? "#34343b" : area.on ? "#ffffff" : area.containsMouse ? "#d4d4da" : area.idle }
 }

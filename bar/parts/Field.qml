@@ -13,6 +13,6 @@ TextInput {
     color: "#ffffff"; font.pixelSize: 14; selectByMouse: true; selectionColor: "#4a4a53"
     Rectangle { anchors.fill: parent; z: -1; color: field.ground }
     HoverHandler { cursorShape: Qt.IBeamCursor }
-    Text { visible: field.glyph !== ""; x: 10; width: 16; height: Math.min(36, parent.height); horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; text: field.glyph; color: "#c4c4cc"; font { family: "Font Awesome 6 Free"; styleName: "Solid"; weight: Font.Black; pixelSize: 14 } }
+    Sign { visible: field.glyph !== ""; x: 9; width: 18; height: Math.min(36, parent.height); name: field.glyph; size: 16; color: "#a5a5ae" }
     Text { visible: !parent.text; anchors.fill: parent; leftPadding: field.leftPadding; verticalAlignment: Text.AlignVCenter; text: parent.hint; color: parent.hintColor; font.pixelSize: field.font.pixelSize; elide: Text.ElideRight }
 }

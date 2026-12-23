@@ -1,13 +1,13 @@
 import QtQuick
 import "../logic.js" as Logic
 
-// Level, in three blocks: the icon is a switch, the strip is the value itself (its whole block answers), the number
-// is for exact values: drag it or scroll on it for the smallest change, click it to type. A `label` is written on
-// the strip instead of the number, and without an icon the strip starts at the edge.
+// Level on one line: its sign is a switch, then its name, a thin line that is the value itself (the whole height answers),
+// and the number, for exact values: drag it or scroll on it for the smallest change, click it to type.
 Cells {
     id: area
+    joined: true
     property string glyph
-    property string label: ""
+    property string name: ""
     property string unit: " %"
     property real from: 1
     property real to: 100
@@ -23,40 +23,41 @@ Cells {
     signal settled(real value)
     signal typing(bool on)
     onValueChanged: if (!held) shown = value
-    // For a button outside that is held and pulled over the strip.
-    function slideTo(x) { strip.pick(x - strip.x) }
     function set(v) { const n = Math.max(from, Math.min(to, v)); if (n !== shown) { shown = n; picked(n) } }
     readonly property color ink: off ? "#6b6b75" : "#ededf0"
-    Tool { visible: area.glyph !== "";  implicitWidth: 36; size: 14; glyph: area.glyph; idle: area.off ? "#6b6b75" : "#c4c4cc"; onClicked: area.tapped() }
+    Tool { visible: area.glyph !== ""; implicitWidth: 32; implicitHeight: 34; size: 16; ground: "#151519"; glyph: area.glyph; idle: area.off ? "#6b6b75" : "#c4c4cc"; onClicked: area.tapped() }
+    Label { visible: area.name !== "" && area.width >= 300; text: area.name }
     MouseArea {
         id: strip
         property real share: 1
-        implicitHeight: 28
+        implicitHeight: 34
         hoverEnabled: true; preventStealing: true; enabled: !area.fixed
+        readonly property bool awake: containsMouse || pressed || number.pressed
         // The whole left end is the lowest value, the whole right end the highest one.
         function pick(x) { area.set(Math.round((area.from + Math.max(0, Math.min(1, (x - 3) / (width - 6))) * (area.to - area.from)) / area.step) * area.step) }
         onPressed: mouse => pick(mouse.x)
         onPositionChanged: mouse => { if (pressed) pick(mouse.x) }
         onReleased: area.settled(area.shown)
         onWheel: wheel => { area.set(Logic.stepped(area.shown, wheel.angleDelta.y > 0 ? 1 : -1, area.step)); area.settled(area.shown) }
-        Rectangle { anchors.fill: parent; color: "#1c1c21" }
-        Rectangle { height: parent.height; width: Px.at(parent.width * Math.max(0, Math.min(1, (area.shown - area.from) / (area.to - area.from || 1)))); color: area.off ? "#2f2f37" : "#4a4a53" }
-        Text { visible: area.label !== ""; anchors { fill: parent; rightMargin: 8 } horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; text: area.label; color: area.ink; font { pixelSize: 11; features: ({tnum: 1}) } }
+        Rectangle { anchors.fill: parent; color: "#151519" }
+        Rectangle {
+            y: Px.at((parent.height - height) / 2); width: parent.width; height: Px.at(strip.awake ? 6 : 3); color: "#313137"
+            Rectangle { height: parent.height; width: Px.at(parent.width * Math.max(0, Math.min(1, (area.shown - area.from) / (area.to - area.from || 1)))); color: area.off ? "#4a4a53" : strip.awake ? "#ffffff" : "#a5a5ae" }
+        }
     }
     MouseArea {
         id: number
         property real startX: 0
         property real start: 0
         property bool moved: false
-        visible: area.label === ""
-        implicitWidth: area.unit === " %" ? 44 : 56; implicitHeight: 28
+        implicitWidth: area.unit === " %" ? 52 : 62; implicitHeight: 34
         hoverEnabled: true; preventStealing: true; cursorShape: Qt.SizeHorCursor
         onPressed: mouse => { startX = mouse.x; start = area.shown; moved = false }
         onPositionChanged: mouse => { if (!pressed) return; const by = Math.trunc((mouse.x - startX) / 5); if (by) moved = true; if (moved) area.set(start + by * area.fine) }
         onReleased: { if (moved) return area.settled(area.shown); field.text = String(Math.round(area.shown)); field.visible = true; field.forceActiveFocus(); field.selectAll() }
         onWheel: wheel => { area.set(area.shown + (wheel.angleDelta.y > 0 ? area.fine : -area.fine)); area.settled(area.shown) }
-        Rectangle { anchors.fill: parent; color: number.containsMouse || field.visible ? "#2b2b33" : "#1c1c21" }
-        Text { visible: !field.visible; anchors.fill: parent; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; text: Math.round(area.shown) + area.unit; color: area.ink; font { pixelSize: 12; features: ({tnum: 1}) } }
+        Rectangle { anchors.fill: parent; color: number.containsMouse || field.visible ? "#2b2b33" : "#151519" }
+        Text { visible: !field.visible; anchors.fill: parent; rightPadding: 8; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; text: Math.round(area.shown) + area.unit; color: area.ink; font { pixelSize: 12; features: ({tnum: 1}) } }
         TextInput {
             id: field
             // Left by a click anywhere else.

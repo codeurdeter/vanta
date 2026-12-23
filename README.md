@@ -13,7 +13,7 @@ A sidebar that makes one workspace out of Google Chrome and the windows of a Lin
 
 ## Start
 
-1. Install Chrome, Rust, Hyprland, Quickshell, Font Awesome 6 Free and wl-clipboard.
+1. Install Chrome, Rust, Hyprland, Quickshell and wl-clipboard.
 2. Load `extension/` at chrome://extensions (Developer mode, "Load unpacked") and copy its ID.
 3. Inside Hyprland: `cargo run --release -- start ID`. The ID is remembered.
 
@@ -38,3 +38,5 @@ A developer preview, used every day on one laptop (Dell Latitude 5400) and not t
 ## Tests
 
 `node --test tests/*.js`, and `cargo test` with openssl installed and port 9999 free. Beside a bar that runs: `cargo test --no-run && unshare -rn sh -c 'ip link set lo up; cargo test'`.
+
+The icons are from [Lucide](https://lucide.dev) (ISC licence, `bar/parts/icons.LICENSE.txt`); `tools/icons.py` makes the small font that holds them.

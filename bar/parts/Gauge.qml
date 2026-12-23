@@ -23,7 +23,7 @@ Rectangle {
     HoverHandler { id: over }
     TapHandler { acceptedButtons: Qt.RightButton; onTapped: gauge.other() }
     WheelHandler { acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad; onWheel: wheel => gauge.picked(Math.max(1, Logic.stepped(gauge.value, wheel.angleDelta.y > 0 ? 1 : -1, 5))) }
-    Tool { id: sign; width: Px.at(34); height: parent.height; bare: true; size: 14; glyph: gauge.glyph; idle: gauge.awake ? "#d4d4da" : "#8b8b94"; onClicked: gauge.tapped() }
+    Tool { id: sign; width: Px.at(34); height: parent.height; bare: true; size: 18; glyph: gauge.glyph; idle: gauge.awake ? "#d4d4da" : "#8b8b94"; onClicked: gauge.tapped() }
     Track {
         id: line
         anchors { left: sign.right; right: gauge.roomy ? number.left : parent.right; rightMargin: gauge.roomy ? 0 : 10; top: parent.top; bottom: parent.bottom }

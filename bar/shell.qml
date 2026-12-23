@@ -33,7 +33,7 @@ ShellRoot {
     property var all: []
     property var items: []
     // Rows really drawn: an empty place is only a number in memory, seen while it is on screen.
-    readonly property var listed: items.filter(i => !i.glued && (i.kind !== "gap" || blank && i.key === gapAt))
+    readonly property var listed: items.filter(i => !i.low && (i.kind !== "gap" || blank && i.key === gapAt))
     // Pages floating above the others, shown apart.
     property var floats: []
     property var status: ({})
@@ -182,11 +182,8 @@ ShellRoot {
         // What opens while an empty place is on screen takes that place.
         const arrived = gapAt && !starting ? next.find(i => i.kind !== "gap" && !i.hover && known[i.key] === undefined) : null
         if (arrived) { const g = gapAt; gapAt = ""; order = order.filter(k => k !== arrived.key).map(k => k === g ? arrived.key : k); next = build() }
-        // Stuck at the bottom: after all the others, a group as a whole. (Before December 2026, a page in the bar always was.)
-        const g = {}, was = i => stuck[i.key] || placed[i.key] && (placed[i.key].glue || placed[i.key].low && placed[i.key].glue === undefined)
-        for (const i of next) if (was(i)) { g[i.key] = true; if (i.view !== null) for (const o of next) if (o.view === i.view) g[o.key] = true }
-        for (const i of next) i.glued = !!g[i.key]
-        next = next.filter(i => !i.glued).concat(next.filter(i => i.glued)); order = next.map(i => i.key); stuck = g
+        // In the bar: after all the others, with their pages.
+        next = next.filter(i => !lows[i.key]).concat(next.filter(i => lows[i.key])); order = next.map(i => i.key)
         // Pinned: an ordinary row that cannot be closed.
         for (const i of next) { i.locked = !!locked[i.key] || !!(placed[i.key] && placed[i.key].pin); i.low = lows[i.key] ? Math.max(1, Math.round(lows[i.key].height)) : 0; i.deck = !!decks[i.key] }
         // (a page that comes back has no address at first: it is recognised a moment later)
@@ -199,7 +196,7 @@ ShellRoot {
         locked = pins
         if (!starting) placed = {}
         follow()
-        let mine = all.filter(i => i.kept || i.glued || spaces.length < 2 || here(i))
+        let mine = all.filter(i => i.kept || i.low || spaces.length < 2 || here(i))
         const spare = Logic.trailing(mine, gapAt)
         if (spare.length) { order = order.filter(k => !spare.includes(k)); mine = mine.slice(0, -spare.length); all = all.filter(i => !spare.includes(i.key)) }
         mine.forEach((i, n) => i.place = n)
@@ -422,10 +419,10 @@ ShellRoot {
             root.relow = Object.keys(root.placed).filter(k => root.placed[k].low).map(k => ({key: k, height: root.placed[k].low}))
             const last = Object.keys(root.placed).find(k => root.placed[k].key === root.wanted)
             root.wanted = last || ""
-            const lost = root.waiting.filter(r => (r.pin || r.low || r.glue) && r.kind === "tab")
+            const lost = root.waiting.filter(r => (r.pin || r.low) && r.kind === "tab")
             root.starting = false; root.waiting = []
             root.refresh(); pairing.restart()
-            for (const r of lost) root.bringBack({kind: "tab", url: r.url, title: "", home: r.home, at: r.n, pin: !!r.pin, low: r.low, glue: r.glue})
+            for (const r of lost) root.bringBack({kind: "tab", url: r.url, title: "", home: r.home, at: r.n, pin: !!r.pin, low: r.low})
         }
     }
     // Views are built one pair after the other, then the page that was active comes back.
@@ -765,36 +762,35 @@ ShellRoot {
     function winOf(i) { return windows.find(w => w.address === i.address) || null }
     readonly property real lowWide: panel.width - Px.gap
     readonly property real lowMost: Math.max(60, body.height - sheet.others - rowHeight)
-    function lowWant(i) {
+    // The list always keeps five lines: beyond that the pages share what is left. A video or a game never does, its height
+    // is the one of its picture.
+    readonly property real lowScale: {
+        let firm = 0, loose = 0
+        for (const i of glued) { const h = lowOwn(i); if (h && lows[i.key].fill > 0) firm += h; else loose += h }
+        const left = body.height - sheet.others - glued.reduce((s, i) => s + rowHeight + deckTall(i), 0) - Math.min(5, listed.length) * rowHeight - firm
+        return loose > 0 ? Math.max(.1, Math.min(1, left / loose)) : 1
+    }
+    function lowWant(i) { const h = lowOwn(i); return !h || lows[i.key].fill > 0 ? h : Px.at(Math.max(Math.min(h, 90), h * lowScale)) }
+    function lowOwn(i) {
         const l = i.low ? lows[i.key] : null
         if (!l || !expanded || !Logic.docked(winOf(i))) return 0
         return Px.at(l.fill > 0 ? Math.min(lowMost, lowWide / l.fill) : l.height > 1 ? Math.min(lowMost, l.height) : Math.min(body.height * .6, lowWide * l.shape))
     }
-    // Rows stuck at the bottom of the bar, with or without their page. They close their pages for a panel or for the
-    // choices when these need the room; the titles stay.
-    property var stuck: ({})
-    readonly property var glued: items.filter(i => i.glued)
+    // Their rows are at the bottom of the bar, each with its page: one does not go without the other. The pages close
+    // for a panel or for the choices when these need the room; the titles stay.
+    readonly property var glued: items.filter(i => i.low)
     readonly property real gluedTall: glued.reduce((s, i) => s + rowHeight + optionsTall(i) + deckTall(i) + lowWant(i), 0)
-    readonly property bool glueRoom: choosing ? body.height - sheet.others - gluedTall > 240 : page === "" || sheet.wanted <= sheet.most - gluedTall - Px.gap * 2
-    function lowTall(i) { return i.glued && !glueRoom ? 0 : lowWant(i) }
+    readonly property bool glueRoom: choosing ? body.height - sheet.others - gluedTall > 240 : page === "" || sheet.wanted <= sheet.space - gluedTall - Px.gap * 2
+    function lowTall(i) { return glueRoom ? lowWant(i) : 0 }
     function rowTall(i) { return rowHeight + optionsTall(i) + deckTall(i) + lowTall(i) }
-    function setGlue(item, on) {
-        const g = Object.assign({}, stuck)
-        for (const i of all) if (i.key === item.key || item.view !== null && i.view === item.view) { if (on) g[i.key] = true; else delete g[i.key] }
-        stuck = g
-    }
     // Where each page is, in the bar: y and h all of it, from and to what the list lets see of it.
     readonly property var spots: {
-        const out = []
-        const walk = (rows, view, top) => {
-            let y = top + view.originY - view.contentY
-            for (const i of rows) {
-                const h = lowTall(i); y += rowTall(i)
-                if (h > 0) { const at = y - Px.gap - h; out.push({key: i.key, address: i.address, y: at, h: h, from: Math.max(at, top), to: Math.min(at + h, top + view.height)}) }
-            }
+        const out = [], top = body.y + bottom.y + glue.y
+        let y = top + glue.originY - glue.contentY
+        if (glue.visible) for (const i of glued) {
+            const h = lowTall(i); y += rowTall(i)
+            if (h > 0) { const at = y - Px.gap - h; out.push({key: i.key, address: i.address, y: at, h: h, from: Math.max(at, top), to: Math.min(at + h, top + glue.height)}) }
         }
-        if (list.visible) walk(listed, list, body.y)
-        if (glue.visible) walk(glued, glue, body.y + bottom.y + glue.y)
         return out
     }
     readonly property var holes: spots.filter(s => s.to - s.from >= 1)
@@ -814,7 +810,6 @@ ShellRoot {
     }
     // The last box asked for each window.
     property var lowPlaced: ({})
-    property string lowPile: ""
     onFocusedChanged: lowSoon.start()
     function dock(address) {
         const a = win(address), w = windows.find(c => c.address === address)
@@ -838,10 +833,6 @@ ShellRoot {
             if (b && text !== lowPlaced[w.address]) { calls.push('hl.dsp.window.resize({x=' + b.w + ',y=' + b.h + ',' + a + '})', 'hl.dsp.window.move({x=' + b.x + ',y=' + b.y + ',' + a + '})'); lowPlaced[w.address] = text }
             if (away || !w.pinned) { calls.push(moveCall(w.address, '"+0"', false), 'hl.dsp.window.pin({action="enable",' + a + '})'); after.push([w.address, {pinned: true, workspace: away && focused ? focused.workspace : w.workspace}]) }
         }
-        // One that goes on below what the list shows of it must not cover those at the bottom: they stay above.
-        const kept = spots.filter(s => glued.some(i => i.key === s.key)), under = kept.length && !hide ? spots.filter(s => !kept.includes(s) && s.y + s.h > kept[0].y).map(s => s.address) : []
-        const pile = under.length ? [focused ? focused.address : "", under.join(), kept.map(s => s.address).join()].join("|") : ""
-        if (pile !== lowPile) { lowPile = pile; if (pile) for (const s of kept) calls.push('hl.dsp.window.alter_zorder({mode="top",' + win(s.address) + '})') }
         if (calls.length) dispatch(calls)
         for (const c of after) change(c[0], c[1])
     }
@@ -891,7 +882,7 @@ ShellRoot {
             else if (seen || fresh) { blank = true; dispatch(['hl.dsp.focus({workspace="emptynm"})']); refresh() }
         }, true)
     }
-    // Back on the main part of the screen. Its row stays where it is.
+    // Back on the main part of the screen, an ordinary row again.
     function lowEnd(i, then) {
         const w = winOf(i), tab = i.kind === "tab" ? tabs.find(t => t.id === i.id) : null
         lowDrop(i.key); lowHold.restart()
@@ -952,11 +943,12 @@ ShellRoot {
         cancelDrag()
         if (down) {
             // Among those at the bottom, before the one under the pointer; after them all from the list.
-            const at = item.glued ? glue.indexAt(1, dragY - bottom.y - glue.y + glue.contentY) : -1, one = at >= 0 ? glued[at] : null
+            if (!item.low) { refresh(); return lowPut(items.find(i => i.key === item.key)) }
+            const at = glue.indexAt(1, dragY - bottom.y - glue.y + glue.contentY), one = at >= 0 ? glued[at] : null
             if (one && one.key !== item.key) order = Logic.moved(order, item.key, order.indexOf(one.key) + (glued.findIndex(i => i.key === item.key) < at ? 1 : 0))
-            setGlue(item, true); return refresh()
+            return refresh()
         }
-        if (item.glued && !out && !to) setGlue(item, false)
+        if (item.low && !out && !to) { order = Logic.moved(order, item.key, orderAt(index)); return lowEnd(item) }
         if (out) { refresh(); return floatOut(items.find(i => i.key === item.key), out) }
         if (to) return to === space ? refresh() : moveToSpace(item, to)
         if (target && target.kind === "gap") { refresh(); return placeAt(target.place, item) }
@@ -1085,7 +1077,7 @@ ShellRoot {
     }
     function talkOn() { const id = talk.id; endEdit(); terminal([tool, "ask", "resume", id]) }
 
-    // ---- Panels: one at a time, rising from the bottom of the bar -------------------------
+    // ---- Panels: one at a time, opening under the first lines, over the tabs, which do not move -
     // Left by their cross, Escape, their icon again, or a click anywhere else.
     property bool paged: false
     property string cameFrom: ""
@@ -1171,39 +1163,39 @@ ShellRoot {
     // Every command of the bar once: all are found by name in the field, the usual ones are tiles of the settings.
     readonly property var actions: [
         // French words are kept as search aliases.
-        {id: "wifi", group: "link", tile: "Wi-Fi", text: "Wi-Fi", words: "network internet reseau connexion", glyph: "\uf1eb", on: !!status.network, run: () => show("wifi")},
-        {id: "bluetooth", group: "link", tile: "Bluetooth", text: "Bluetooth", words: "headphones device casque", glyph: "\uf025", run: () => show("bluetooth")},
-        {id: "tailscale", group: "link", tile: "Tailscale", text: "Tailscale", words: "vpn", glyph: "\uf6ff", on: !!status.ip, run: () => run(["tailscale", status.ip ? "down" : "up"])},
-        {id: "phone", group: "link", tile: "Phone", text: "Phone", words: "kde connect telephone portable mobile android ring sonner envoyer", glyph: "\uf3cd", run: () => show("phone")},
-        {id: "sound", text: "Sound", words: "volume mixer applications output microphone son melangeur casque micro", glyph: "\uf028", run: () => show("sound")},
-        {id: "mute", text: sink && sink.audio && sink.audio.muted ? "Sound on" : "Mute", words: "silence volume couper son muet", glyph: "\uf6a9", run: () => { if (sink && sink.audio) sink.audio.muted = !sink.audio.muted }},
-        {id: "drive", text: "Google Drive", words: "files cloud fichiers", glyph: "\uf0c2", on: !!status.drive, run: () => run(["systemctl", "--user", "restart", "rclone-drive.service"])},
-        {id: "area", group: "take", tile: "Area", text: "Capture an area", words: "screenshot zone", glyph: "\uf125", run: () => run(["vanta-shot", "area"])},
-        {id: "screen", group: "take", tile: "Screen", text: "Capture the screen", words: "screenshot ecran", glyph: "\uf030", run: () => run(["vanta-shot", "full"])},
-        {id: "text", group: "take", tile: "Text", text: "Copy text from the screen", words: "ocr read image lire texte copier extraire", glyph: "\uf031", run: () => run(["vanta-shot", "text"])},
-        {id: "video", group: "take", tile: recorder.running ? "Stop" : "Record", text: recorder.running ? "Stop recording" : "Record the screen", words: "video film", glyph: recorder.running ? "\uf04d" : "\uf03d", on: recorder.running, run: () => { recorder.running ? recorder.signal(2) : recorder.running = true }},
-        {id: "lock", group: "power", tile: "Lock", text: "Lock the screen", words: "verrouiller session", glyph: "\uf023", run: () => run(["vanta-lock"])},
-        {id: "keys", text: "Keyboard shortcuts", words: "help raccourcis touches", glyph: "\uf11c", on: page === "keys", run: () => show("keys")},
-        {id: "clock", text: "Date and time", words: "clock seconds format heure horloge", glyph: "\uf017", run: () => show("clock")},
-        {id: "low", text: (currentItem() || {}).low ? "Open this page large again" : "Show this page in the bar", words: "picture in picture pip mini video player small keep in sight bas image incrustation", glyph: "\uf26c", run: () => lowToggle()},
-        {id: "space", text: "New space", words: "group workspace espace groupe", glyph: "\uf5fd", run: () => newSpace(null)},
-        {id: "restart-chrome", text: "Restart Chrome", words: "browser relaunch update redemarrer relancer navigateur chrome://restart", glyph: "\uf2f9", run: () => restartChrome()},
-        {id: "chrome-settings", text: "Chrome settings", words: "options preferences reglages parametres navigateur browser", glyph: "\uf013", run: () => chromePage("settings")},
-        {id: "chrome-sites", text: "Chrome site permissions", words: "options camera micro notifications pop-ups picture autorisations sites reglages", glyph: "\uf013", run: () => chromePage("settings/content")},
-        {id: "chrome-extensions", text: "Chrome extensions", words: "options add-ons modules", glyph: "\uf12e", run: () => chromePage("extensions")},
-        {id: "chrome-passwords", text: "Chrome passwords", words: "options mots de passe motdepasse", glyph: "\uf084", run: () => chromePage("password-manager/passwords")},
-        {id: "chrome-downloads", text: "Chrome downloads", words: "telechargements fichiers", glyph: "\uf019", run: () => chromePage("downloads")},
-        {id: "chrome-history", text: "Chrome history", words: "historique", glyph: "\uf1da", run: () => chromePage("history")},
-        {id: "gather", text: "Gather all tabs", words: "chrome window regrouper", glyph: "\uf066", run: () => send("merge_panes")},
-        {id: "suspend", group: "power", tile: "Sleep", text: "Sleep", words: "suspend veille", glyph: "\uf236", power: true},
-        {id: "hibernate", text: "Hibernate", words: "hiberner", glyph: "\uf7a2", power: true},
-        {id: "reboot", group: "power", tile: "Restart", text: "Restart the computer", words: "reboot redemarrer", glyph: "\uf2f9", power: true},
-        {id: "poweroff", group: "power", tile: "Shut down", text: "Shut down the computer", words: "power off eteindre arreter", glyph: "\uf011", power: true},
-        {id: "battery", text: "Battery", words: "power charge batterie", glyph: "\uf240", run: () => show("battery")},
-        {id: "keylight", text: "Keyboard light", words: "keys backlight clavier touches eclairage retroeclairage", glyph: "\uf11c", run: () => { if (keyLight) setKeyLight((keyLight.value + 1) % (keyLight.max + 1)) }},
-        {id: "clipboard", text: "Clipboard", words: "copy paste history presse papiers coller", glyph: "\uf0ea", run: () => show("clipboard")},
-        {id: "reopen", text: "Reopen closed tab", words: "chrome undo rouvrir onglet annuler", glyph: "\uf2ea", run: () => undoClose()},
-    ].concat(spaces.map(s => ({id: "space-" + s.id, text: s.name, words: "space espace", glyph: "\uf5fd", run: () => goSpace(s.id)}))).filter(a => personal || ["keys", "clock", "space", "gather", "reopen"].includes(a.id) || /^space-/.test(a.id))
+        {id: "wifi", group: "link", tile: "Wi-Fi", text: "Wi-Fi", words: "network internet reseau connexion", glyph: "wifi", on: !!status.network, run: () => show("wifi")},
+        {id: "bluetooth", group: "link", tile: "Bluetooth", text: "Bluetooth", words: "headphones device casque", glyph: "bluetooth", run: () => show("bluetooth")},
+        {id: "tailscale", group: "link", tile: "Tailscale", text: "Tailscale", words: "vpn", glyph: "network", on: !!status.ip, run: () => run(["tailscale", status.ip ? "down" : "up"])},
+        {id: "phone", group: "link", tile: "Phone", text: "Phone", words: "kde connect telephone portable mobile android ring sonner envoyer", glyph: "smartphone", run: () => show("phone")},
+        {id: "sound", text: "Sound", words: "volume mixer applications output microphone son melangeur casque micro", glyph: "volume-2", run: () => show("sound")},
+        {id: "mute", text: sink && sink.audio && sink.audio.muted ? "Sound on" : "Mute", words: "silence volume couper son muet", glyph: "volume-x", run: () => { if (sink && sink.audio) sink.audio.muted = !sink.audio.muted }},
+        {id: "drive", text: "Google Drive", words: "files cloud fichiers", glyph: "cloud", on: !!status.drive, run: () => run(["systemctl", "--user", "restart", "rclone-drive.service"])},
+        {id: "area", group: "take", tile: "Area", text: "Capture an area", words: "screenshot zone", glyph: "crop", run: () => run(["vanta-shot", "area"])},
+        {id: "screen", group: "take", tile: "Screen", text: "Capture the screen", words: "screenshot ecran", glyph: "camera", run: () => run(["vanta-shot", "full"])},
+        {id: "text", group: "take", tile: "Text", text: "Copy text from the screen", words: "ocr read image lire texte copier extraire", glyph: "scan-text", run: () => run(["vanta-shot", "text"])},
+        {id: "video", group: "take", tile: recorder.running ? "Stop" : "Record", text: recorder.running ? "Stop recording" : "Record the screen", words: "video film", glyph: recorder.running ? "square" : "video", on: recorder.running, run: () => { recorder.running ? recorder.signal(2) : recorder.running = true }},
+        {id: "lock", group: "power", tile: "Lock", text: "Lock the screen", words: "verrouiller session", glyph: "lock", run: () => run(["vanta-lock"])},
+        {id: "keys", text: "Keyboard shortcuts", words: "help raccourcis touches", glyph: "keyboard", on: page === "keys", run: () => show("keys")},
+        {id: "clock", text: "Date and time", words: "clock seconds format heure horloge", glyph: "clock", run: () => show("clock")},
+        {id: "low", text: (currentItem() || {}).low ? "Open this page large again" : "Show this page in the bar", words: "picture in picture pip mini video player small keep in sight bas image incrustation", glyph: "picture-in-picture-2", run: () => lowToggle()},
+        {id: "space", text: "New space", words: "group workspace espace groupe", glyph: "layers", run: () => newSpace(null)},
+        {id: "restart-chrome", text: "Restart Chrome", words: "browser relaunch update redemarrer relancer navigateur chrome://restart", glyph: "rotate-cw", run: () => restartChrome()},
+        {id: "chrome-settings", text: "Chrome settings", words: "options preferences reglages parametres navigateur browser", glyph: "settings", run: () => chromePage("settings")},
+        {id: "chrome-sites", text: "Chrome site permissions", words: "options camera micro notifications pop-ups picture autorisations sites reglages", glyph: "settings", run: () => chromePage("settings/content")},
+        {id: "chrome-extensions", text: "Chrome extensions", words: "options add-ons modules", glyph: "puzzle", run: () => chromePage("extensions")},
+        {id: "chrome-passwords", text: "Chrome passwords", words: "options mots de passe motdepasse", glyph: "key-round", run: () => chromePage("password-manager/passwords")},
+        {id: "chrome-downloads", text: "Chrome downloads", words: "telechargements fichiers", glyph: "download", run: () => chromePage("downloads")},
+        {id: "chrome-history", text: "Chrome history", words: "historique", glyph: "history", run: () => chromePage("history")},
+        {id: "gather", text: "Gather all tabs", words: "chrome window regrouper", glyph: "minimize-2", run: () => send("merge_panes")},
+        {id: "suspend", group: "power", tile: "Sleep", text: "Sleep", words: "suspend veille", glyph: "bed", power: true},
+        {id: "hibernate", text: "Hibernate", words: "hiberner", glyph: "snowflake", power: true},
+        {id: "reboot", group: "power", tile: "Restart", text: "Restart the computer", words: "reboot redemarrer", glyph: "rotate-cw", power: true},
+        {id: "poweroff", group: "power", tile: "Shut down", text: "Shut down the computer", words: "power off eteindre arreter", glyph: "power", power: true},
+        {id: "battery", text: "Battery", words: "power charge batterie", glyph: "battery", run: () => show("battery")},
+        {id: "keylight", text: "Keyboard light", words: "keys backlight clavier touches eclairage retroeclairage", glyph: "keyboard", run: () => { if (keyLight) setKeyLight((keyLight.value + 1) % (keyLight.max + 1)) }},
+        {id: "clipboard", text: "Clipboard", words: "copy paste history presse papiers coller", glyph: "clipboard", run: () => show("clipboard")},
+        {id: "reopen", text: "Reopen closed tab", words: "chrome undo rouvrir onglet annuler", glyph: "undo-2", run: () => undoClose()},
+    ].concat(spaces.map(s => ({id: "space-" + s.id, text: s.name, words: "space espace", glyph: "layers", run: () => goSpace(s.id)}))).filter(a => personal || ["keys", "clock", "space", "gather", "reopen"].includes(a.id) || /^space-/.test(a.id))
     // The panel leaves the picture before it is taken.
     function act(a) { if (a.group === "take" || a.id === "lock") leavePage(); a.power ? power(a.id) : a.run() }
 
@@ -1554,7 +1546,7 @@ ShellRoot {
         function holdKeyboard() { taking = true; taken.restart() }
         Timer { id: taken; interval: 150; onTriggered: panel.taking = false }
         Item { id: keepFocus; Keys.onEscapePressed: root.leavePage() }
-        // A press outside of what is being typed, or above a panel, leaves it and still reaches what is under the pointer.
+        // A press outside of what is being typed, or under a panel, leaves it and still reaches what is under the pointer.
         Item {
             id: catcher
             z: 5; anchors.fill: parent
@@ -1564,7 +1556,7 @@ ShellRoot {
                     if (!active) return Qt.callLater(() => { if (root.paged && root.page === "" && !root.editing) root.endEdit() })
                     const p = point.pressPosition, f = catcher.Window.activeFocusItem, q = f ? f.mapFromItem(catcher, p.x, p.y) : null
                     if (root.editing && q && !(q.x >= 0 && q.y >= 0 && q.x < f.width && q.y < f.height) && (f.loose || root.page === "" && !root.choosing)) { if (root.page === "") root.paged = true; root.editing = false; keepFocus.forceActiveFocus() }
-                    if (root.page !== "" && p.y > (levels.visible ? levels.y + levels.height : foot.height) && p.y < sheet.mapToItem(null, 0, 0).y) root.page = ""
+                    if (root.page !== "" && p.y > drop.y + drop.height && p.y < body.y + bottom.y) root.page = ""
                 }
             }
         }
@@ -1582,8 +1574,8 @@ ShellRoot {
             Cells {
                 id: foot
                 width: parent.width
-                readonly property int cell: !root.expanded ? 28 : panel.width < 320 ? 30 : 36
-                readonly property int tall: root.expanded ? 36 : 22
+                readonly property int cell: !root.expanded ? 28 : panel.width < 320 ? 30 : 38
+                readonly property int tall: root.expanded ? 36 : 28
                 down: !root.expanded
                 MouseArea {
                     id: dateHit
@@ -1616,40 +1608,40 @@ ShellRoot {
                         }
                     }
                 }
-                MouseArea {
+                // The menu: each sign opens its panel, right under light and sound, and a line marks the open one.
+                component Entry: Tool {
+                    property string opens
+                    implicitWidth: Math.max(foot.cell, badge !== "" ? foot.cell + 12 : 0); implicitHeight: foot.tall
+                    size: root.expanded ? 18 : 16; idle: "#a5a5ae"; on: root.page === opens; onClicked: root.show(opens)
+                    Rectangle { visible: root.expanded && parent.on; width: parent.width; height: 2; anchors.bottom: parent.bottom; color: root.accent }
+                }
+                Entry {
                     id: chargeHit
-                    readonly property color ink: root.page === "battery" || containsMouse || root.unplugged && root.charge <= 15 ? "#ffffff" : "#8b8b94"
-                    visible: root.hasBattery; hoverEnabled: true
-                    implicitHeight: foot.tall; implicitWidth: Math.max(foot.cell, chargeRow.implicitWidth + 8)
-                    onClicked: root.show("battery")
-                    Rectangle { anchors.fill: parent; color: root.page === "battery" ? "#2b2b33" : chargeHit.containsMouse ? "#212127" : "#1c1c21" }
-                    Row {
+                    opens: "battery"; visible: root.hasBattery
+                    implicitWidth: Math.max(foot.cell, root.expanded ? chargeRow.implicitWidth + 16 : 0); implicitHeight: root.expanded ? foot.tall : 34
+                    readonly property color ink: on || containsMouse || root.unplugged && root.charge <= 15 ? "#ffffff" : idle
+                    Grid {
                         id: chargeRow
                         anchors.centerIn: parent
-                        spacing: 2
-                        // Held at its limit, the plug alone says it all.
-                        Text { visible: root.powerState === "held"; anchors.verticalCenter: parent.verticalCenter; text: "\uf1e6"; color: "#d4d4da"; font { family: "Font Awesome 6 Free"; styleName: "Solid"; weight: Font.Black; pixelSize: root.expanded ? 15 : 12 } }
-                        // The level is the picture, the number is written on it.
+                        columns: root.expanded ? 2 : 1; columnSpacing: 5; horizontalItemAlignment: Grid.AlignHCenter; verticalItemAlignment: Grid.AlignVCenter
+                        // Plugged in: the battery with its bolt while it fills, the plug alone once held at its limit. Otherwise its level, drawn.
+                        Sign { visible: root.powerState === "charging" || root.powerState === "held"; name: root.powerState === "held" ? "plug" : "battery-charging"; size: root.expanded ? 20 : 18; color: chargeHit.ink }
                         Item {
-                            visible: root.powerState !== "held"; anchors.verticalCenter: parent.verticalCenter; width: 25; height: 13
-                            Rectangle { width: 23; height: 13; color: "transparent"; border { width: 1; color: chargeHit.ink } }
-                            Rectangle { x: 23; y: 4; width: 2; height: 5; color: chargeHit.ink }
-                            Rectangle { x: 2; y: 2; height: 9; width: Math.max(1, Math.round(19 * Math.min(100, root.charge) / 100)); color: "#4a4a53" }
-                            Row {
-                                x: Math.round((23 - width) / 2); height: 13; spacing: 1
-                                Text { visible: root.powerState === "charging"; height: 13; verticalAlignment: Text.AlignVCenter; text: "\uf0e7"; color: "#ffffff"; font { family: "Font Awesome 6 Free"; styleName: "Solid"; weight: Font.Black; pixelSize: 7 } }
-                                Text { height: 13; verticalAlignment: Text.AlignVCenter; text: root.charge; color: "#ffffff"; font { pixelSize: 9; weight: Font.Bold; features: ({tnum: 1}) } }
-                            }
+                            visible: root.powerState !== "charging" && root.powerState !== "held"; width: 21; height: 11
+                            Rectangle { width: 19; height: 11; radius: 2; color: "transparent"; border { width: 1; color: chargeHit.ink } }
+                            Rectangle { x: 20; y: 4; width: 1; height: 3; color: chargeHit.ink }
+                            Rectangle { x: 2; y: 2; height: 7; width: Math.max(1, Math.round(15 * Math.min(100, root.charge) / 100)); color: chargeHit.ink }
                         }
+                        Text { visible: root.powerState !== "held"; text: root.charge; color: chargeHit.ink; font { pixelSize: root.expanded ? 12 : 10; features: ({tnum: 1}) } }
                     }
                 }
-                Tool { visible: root.personal; implicitWidth: foot.cell; size: root.expanded ? 14 : 12; idle: root.expanded ? "#8b8b94" : "#c4c4cc"; glyph: root.quiet ? "\uf1f6" : "\uf0f3"; badge: root.notes.length || ""; on: root.page === "notes" || root.notes.length > 0; onClicked: root.show("notes") }
-                Tool { visible: root.expanded && root.personal; implicitWidth: foot.cell; size: root.expanded ? 14 : 12; idle: root.expanded ? "#8b8b94" : "#c4c4cc"; glyph: "\uf0ea"; on: root.page === "clipboard"; onClicked: root.show("clipboard") }
+                Entry { visible: root.personal; opens: "notes"; glyph: root.quiet ? "bell-off" : "bell"; badge: root.expanded && root.notes.length ? String(root.notes.length) : ""; idle: root.notes.length ? "#ffffff" : "#a5a5ae" }
+                Entry { visible: root.expanded && root.personal; opens: "clipboard"; glyph: "clipboard" }
                 // Folded, there is no room for a level: only the night light.
-                Tool { visible: !root.expanded || !root.personal || root.brightness < 0; implicitWidth: foot.cell; size: root.expanded ? 14 : 12; idle: root.expanded ? "#8b8b94" : "#c4c4cc"; glyph: "\uf186"; on: root.kelvin !== 6500; onClicked: root.night(root.kelvin === 6500 ? 3000 : 6500) }
-                Tool { implicitWidth: foot.cell; size: root.expanded ? 14 : 12; idle: root.expanded ? "#8b8b94" : "#c4c4cc"; glyph: "\uf1de"; on: root.page === "settings"; onClicked: root.show("settings") }
+                Tool { visible: !root.expanded || !root.personal || root.brightness < 0; implicitWidth: foot.cell; implicitHeight: foot.tall; size: root.expanded ? 18 : 16; idle: "#a5a5ae"; glyph: "moon"; on: root.kelvin !== 6500; onClicked: root.night(root.kelvin === 6500 ? 3000 : 6500) }
+                Entry { opens: "settings"; glyph: "settings"; on: root.page === "settings" || root.cameFrom !== "" && root.page !== "" }
                 // Folding is in the settings; unfolding has to be here.
-                Tool { visible: !root.expanded; implicitWidth: foot.cell; size: root.expanded ? 15 : 12; glyph: "\uf101"; onClicked: root.toggle() }
+                Tool { visible: !root.expanded; implicitWidth: foot.cell; size: root.expanded ? 18 : 16; implicitHeight: foot.tall; glyph: "chevrons-right"; onClicked: root.toggle() }
             }
             }
             Item { width: 1; height: Px.gap }
@@ -1662,14 +1654,14 @@ ShellRoot {
                     id: lightGauge
                     visible: root.brightness >= 0
                     // Its sign is the night light.
-                    glyph: root.kelvin === 6500 ? "\uf185" : "\uf186"; onTapped: root.night(root.kelvin === 6500 ? 3000 : 6500); onOther: root.show("settings")
+                    glyph: root.kelvin === 6500 ? "sun" : "moon"; onTapped: root.night(root.kelvin === 6500 ? 3000 : 6500); onOther: root.show("settings")
                     value: Math.max(1, root.brightness); onPicked: v => root.setLight(v)
                 }
                 Gauge {
                     id: soundGauge
                     readonly property var audio: root.sink ? root.sink.audio : null
                     visible: !!audio
-                    off: !!audio && audio.muted; glyph: off ? "\uf6a9" : value < 34 ? "\uf026" : value < 67 ? "\uf027" : "\uf028"
+                    off: !!audio && audio.muted; glyph: off ? "volume-x" : value < 34 ? "volume" : value < 67 ? "volume-1" : "volume-2"
                     onTapped: audio.muted = !audio.muted; onOther: root.show("sound")
                     value: audio ? audio.volume * 100 : 0; onPicked: v => { audio.muted = false; audio.volume = v / 100 }
                 }
@@ -1685,12 +1677,12 @@ ShellRoot {
                 function edge(i) { return Math.round(i * (Math.floor(head.width * Px.dpr) + Px.gap * Px.dpr) / count) / Px.dpr }
                 function cell(i) { return root.expanded ? cells.edge(i + 1) - cells.edge(i) - Px.gap : head.width }
                 columns: root.expanded ? count : 1; spacing: Px.gap
-                Tool { visible: root.personal; width: cells.cell(0); height: Px.at(36); size: 15; glyph: "\uf120"; onClicked: root.terminal([]) }
-                Tool { width: cells.cell(cells.count - 4); height: Px.at(36); size: 17; glyph: "\u002b"; onClicked: { if (!root.expanded) { root.expanded = true; root.foldBack = true } root.newPage() } }
-                Tool { width: cells.cell(cells.count - 3); height: Px.at(36); size: 15; glyph: root.loading ? "\uf00d" : "\uf2f9"; enabled: !!root.activeTab; onClicked: root.loading ? root.stopLoading() : root.reload() }
-                Tool { width: cells.cell(cells.count - 2); height: Px.at(36); size: 15; glyph: "\uf060"; enabled: !!root.activeTab; onClicked: root.send("go_back", root.here) }
-                Tool { width: cells.cell(cells.count - 1); height: Px.at(36); size: 15; glyph: "\uf061"; enabled: !!root.activeTab; onClicked: root.send("go_forward", root.here) }
-                Tool { visible: !root.expanded; width: cells.cell(0); height: Px.at(36); size: 15; glyph: "\uf002"; onClicked: root.edit(true) }
+                Tool { visible: root.personal; width: cells.cell(0); height: Px.at(36); size: 18; glyph: "terminal"; onClicked: root.terminal([]) }
+                Tool { width: cells.cell(cells.count - 4); height: Px.at(36); size: 20; glyph: "plus"; onClicked: { if (!root.expanded) { root.expanded = true; root.foldBack = true } root.newPage() } }
+                Tool { width: cells.cell(cells.count - 3); height: Px.at(36); size: 18; glyph: root.loading ? "x" : "rotate-cw"; enabled: !!root.activeTab; onClicked: root.loading ? root.stopLoading() : root.reload() }
+                Tool { width: cells.cell(cells.count - 2); height: Px.at(36); size: 18; glyph: "arrow-left"; enabled: !!root.activeTab; onClicked: root.send("go_back", root.here) }
+                Tool { width: cells.cell(cells.count - 1); height: Px.at(36); size: 18; glyph: "arrow-right"; enabled: !!root.activeTab; onClicked: root.send("go_forward", root.here) }
+                Tool { visible: !root.expanded; width: cells.cell(0); height: Px.at(36); size: 18; glyph: "search"; onClicked: root.edit(true) }
             }
 
             // Address, and everything that can be opened. While editing, the full address unfolds.
@@ -1707,7 +1699,7 @@ ShellRoot {
                 }
                 Field {
                     id: address
-                    glyph: "\uf002"
+                    glyph: "search"
                     visible: !root.naming
                     width: parent.width - (leaver.visible ? leaver.width : 0)
                     height: Px.at(root.editing ? Math.min(120, Math.max(36, contentHeight + 16)) : 36)
@@ -1737,7 +1729,7 @@ ShellRoot {
                     Connections { target: root; function onEditingChanged() { if (!root.editing) address.text = "" } }
                 }
                 // Always at the same place: one click leaves, whatever was being done.
-                Glyph { id: leaver; visible: root.editing && (address.focus || nameField.focus); anchors.right: parent.right; width: 40; height: parent.height; size: 14; glyph: "\uf00d"; idle: "#c4c4cc"; onClicked: root.endEdit(); Rectangle { anchors.fill: parent; z: -1; color: address.ground } }
+                Glyph { id: leaver; visible: root.editing && (address.focus || nameField.focus); anchors.right: parent.right; width: 40; height: parent.height; size: 18; glyph: "x"; idle: "#c4c4cc"; onClicked: root.endEdit(); Rectangle { anchors.fill: parent; z: -1; color: address.ground } }
             }
             }
 
@@ -1836,7 +1828,7 @@ ShellRoot {
                         y: row.tall; width: parent.width
                         active: row.asked
                         sourceComponent: Options {
-                            place: root.placeOf(row.modelData); glued: !!row.modelData.glued; pinned: !!row.modelData.locked; tab: row.modelData.kind === "tab"; spaces: root.otherSpaces(row.modelData)
+                            place: root.placeOf(row.modelData); pinned: !!row.modelData.locked; tab: row.modelData.kind === "tab"; spaces: root.otherSpaces(row.modelData)
                             sleepy: tab && !row.modelData.paneActive && !row.modelData.audible && !row.modelData.discarded
                             onPlaced: where => root.putAt(row.modelData, where)
                             onAsked: what => root.askFor(row.modelData, what)
@@ -1846,13 +1838,13 @@ ShellRoot {
                     // Its page, right under: only its height is set here, by the edge that is free. A video sets it by itself.
                     Loader {
                         active: row.pageTall > 0 && !(root.lows[row.modelData.key] || {fill: 1}).fill
-                        width: parent.width; height: 12; y: row.modelData.glued ? -4 : row.height - Px.gap; z: 3
+                        width: parent.width; height: 12; y: -4; z: 3
                         sourceComponent: Sash {
-                            vertical: false; mark: row.modelData.glued ? -2 : -6
+                            vertical: false; mark: -2
                             property real from: 0
                             property real tall: 0
                             onPressed: mouse => { from = mapToItem(null, 0, mouse.y).y; tall = row.pageTall }
-                            onPositionChanged: mouse => { if (pressed) { const by = mapToItem(null, 0, mouse.y).y - from; root.lowSet(row.modelData.key, {height: Math.max(60, Math.min(root.lowMost, tall + (row.modelData.glued ? -by : by)))}) } }
+                            onPositionChanged: mouse => { if (pressed) { const by = mapToItem(null, 0, mouse.y).y - from; root.lowSet(row.modelData.key, {height: Math.max(60, Math.min(root.lowMost, tall - by))}) } }
                             onReleased: root.refresh()
                         }
                     }
@@ -1885,13 +1877,7 @@ ShellRoot {
                         NumberAnimation on width { id: fill; running: false; from: 0; to: row.width; duration: 500 }
                     }
                     Icon { id: face; x: 10; y: Math.round((row.tall - Px.gap - 16) / 2); width: 16; height: 16; sourceSize: Qt.size(32, 32); source: row.picture; asynchronous: true; visible: root.pictured && !row.numbered; opacity: row.modelData.discarded ? .4 : 1 }
-                    Text {
-                        visible: root.pictured && face.status !== Image.Ready && !row.numbered
-                        x: 10; width: 16; height: row.tall
-                        horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
-                        text: "\uf0ac"; color: "#55555e"
-                        font { family: "Font Awesome 6 Free"; styleName: "Solid"; weight: Font.Black; pixelSize: 12 }
-                    }
+                    Sign { visible: root.pictured && face.status !== Image.Ready && !row.numbered; x: 10; width: 16; height: row.tall; name: "globe"; size: 16; color: "#55555e" }
                     Text { visible: row.numbered && (root.pictured || row.vacant); x: 10; width: 16; height: row.tall; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; text: row.modelData.place + 1; color: row.vacant && !root.numbers && !row.here && !hover.hovered ? "#44444c" : "#ffffff"; font { pixelSize: 13; weight: Font.Bold } }
                     Text {
                         visible: root.expanded
@@ -1908,13 +1894,13 @@ ShellRoot {
                         visible: root.expanded
                         height: row.tall
                         anchors { right: parent.right; top: parent.top }
-                        Glyph { visible: !row.vacant && !row.modelData.born && (row.asked || hover.hovered && !row.modelData.locked && !root.drag); width: 30; height: parent.height; size: row.asked ? 9 : 13; idle: "#b4b4bc"; glyph: row.asked ? "\uf077" : "\uf141"; onClicked: root.options = row.asked ? "" : row.modelData.key }
+                        Glyph { visible: !row.vacant && !row.modelData.born && (row.asked || hover.hovered && !row.modelData.locked && !root.drag); width: 30; height: parent.height; size: row.asked ? 14 : 16; idle: "#b4b4bc"; glyph: row.asked ? "chevron-up" : "ellipsis"; onClicked: root.options = row.asked ? "" : row.modelData.key }
                         // What it plays: unfolds the controls under the row.
                         // One sign of sound at a time: once the controls are open, theirs, and here an arrow to fold them.
-                        Glyph { visible: root.personal && !row.vacant && (!!row.sounding || row.modelData.deck); width: 30; height: parent.height; size: row.parts ? 9 : 12; idle: hover.hovered || row.modelData.active ? "#b4b4bc" : "#6b6b75"; glyph: row.parts ? "\uf077" : row.modelData.muted || row.modelData.sound && row.modelData.sound.muted ? "\uf6a9" : "\uf028"; onClicked: root.deck(row.modelData) }
+                        Glyph { visible: root.personal && !row.vacant && (!!row.sounding || row.modelData.deck); width: 30; height: parent.height; size: row.parts ? 14 : 16; idle: hover.hovered || row.modelData.active ? "#b4b4bc" : "#6b6b75"; glyph: row.parts ? "chevron-up" : row.modelData.muted || row.modelData.sound && row.modelData.sound.muted ? "volume-x" : "volume-2"; onClicked: root.deck(row.modelData) }
                         // Without pictures the number takes the place of the cross.
                         Text { visible: !root.pictured && root.numbers && row.modelData.place < 9 && !row.vacant; width: 32; height: parent.height; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; text: row.modelData.place + 1; color: "#ffffff"; font { pixelSize: 14; weight: Font.Bold } }
-                        Glyph { visible: !row.modelData.locked && (!row.vacant || hover.hovered) && !(root.numbers && !root.pictured && row.modelData.place < 9); width: 32; height: parent.height; size: 13; idle: hover.hovered ? "#c4c4cc" : "#55555e"; glyph: "\uf00d"; onClicked: root.close(row.modelData) }
+                        Glyph { visible: !row.modelData.locked && (!row.vacant || hover.hovered) && !(root.numbers && !root.pictured && row.modelData.place < 9); width: 32; height: parent.height; size: 16; idle: hover.hovered ? "#c4c4cc" : "#55555e"; glyph: "x"; onClicked: root.close(row.modelData) }
                     }
                 }
             }
@@ -1965,7 +1951,7 @@ ShellRoot {
                     readonly property var ready: modelData.app ? root.service(modelData.app.id) : null
                     width: ListView.view.width; height: Px.at(30)
                     text: modelData.action && modelData.action.power && root.pendingPower === modelData.action.id ? "Press Enter to confirm" : modelData.text; icon: picture
-                    glyph: picture ? "" : modelData.action ? modelData.action.glyph : modelData.kind === "new" ? "\u002b" : modelData.kind === "ask" || modelData.kind === "talk" ? "\uf075" : modelData.kind === "file" ? (modelData.file.project ? "\uf121" : "\uf15b") : modelData.kind === "sum" ? "\uf1ec" : modelData.search ? "\uf002" : modelData.kind === "web" && modelData.key !== "web" ? "\uf1da" : "\uf0ac"
+                    glyph: picture ? "" : modelData.action ? modelData.action.glyph : modelData.kind === "new" ? "plus" : modelData.kind === "ask" || modelData.kind === "talk" ? "message-circle" : modelData.kind === "file" ? (modelData.file.project ? "code" : "file") : modelData.kind === "sum" ? "calculator" : modelData.search ? "search" : modelData.kind === "web" && modelData.key !== "web" ? "history" : "globe"
                     value: item ? (root.spaces.length > 1 && (root.spaces.find(s => s.id === root.homeOf[item.key]) || {}).name || "open") : modelData.file ? modelData.file.place.split("/").pop() : modelData.kind === "sum" ? "copy" : modelData.kind === "talk" ? "Claude" : modelData.kind === "web" ? modelData.value || "" : ready === null ? "" : ready ? "ready" : "stopped"
                     onClicked: root.choose(modelData)
 
@@ -1997,7 +1983,7 @@ ShellRoot {
                     visible: root.page === ""; height: Px.at(24); hoverEnabled: true
                     onClicked: root.show("notes")
                     Text { anchors { fill: parent; leftMargin: 8 } verticalAlignment: Text.AlignVCenter; text: "Notifications" + (root.notes.length > 3 ? " · " + root.notes.length : ""); color: zoneHead.containsMouse ? "#ffffff" : "#6b6b75"; font.pixelSize: 11 }
-                    Glyph { anchors.right: parent.right; implicitWidth: 30; implicitHeight: 24; size: 11; glyph: "\uf1f8"; idle: "#6b6b75"; onClicked: root.notes.slice().forEach(n => n.dismiss()) }
+                    Glyph { anchors.right: parent.right; implicitWidth: 30; implicitHeight: 24; size: 15; glyph: "trash-2"; idle: "#6b6b75"; onClicked: root.notes.slice().forEach(n => n.dismiss()) }
                 }
                 Repeater {
                     model: ScriptModel { values: zone.entries }
@@ -2012,20 +1998,53 @@ ShellRoot {
                     }
                 }
             }
-            // The panel: as high as it needs, the open pages stay visible above it.
+            // A page was closed: one click brings it back.
+            Line {
+                id: undo
+                visible: root.expanded && root.closed.length > 0; ground: "#1c1c21"
+                glyph: "undo-2"; text: root.closed.length ? root.closed[root.closed.length - 1].title : ""; value: "undo"
+                onClicked: root.undoClose()
+            }
+            // Where a row is dropped to be shown in the bar.
+            Rectangle {
+                visible: !!root.drag && !root.drag.low; height: root.expanded ? Px.at(48) : 32; color: root.overLow ? "#3a3a42" : "#1c1c21"
+                Text { visible: root.expanded; anchors.centerIn: parent; text: "Show in the bar"; color: root.overLow ? "#ffffff" : "#a5a5ae"; font.pixelSize: 13 }
+            }
+            // The pages shown in the bar, each under its row.
+            ListView {
+                id: glue
+                visible: root.glued.length > 0
+                height: Px.at(Math.min(root.glued.reduce((s, i) => s + root.rowTall(i), 0), body.height * .85))
+                clip: true; boundsBehavior: Flickable.StopAtBounds; interactive: contentHeight > height
+                model: ScriptModel { values: root.glued; objectProp: "key" }
+                delegate: rowOf
+            }
+            }
+        }
+        // Edge of the bar: drag to resize, normal size at 240, all the way left to fold it.
+        // The panel, right under light and sound: over the actions and the tabs, which stay where they are. It is as high as it
+        // needs. What it leaves in sight of the list is dimmed, and a click there leaves it.
+        Item {
+            id: drop
+            visible: root.expanded && root.page !== ""; z: 3
+            y: (levels.visible ? levels.y + levels.height : foot.height) + Px.gap; width: parent.width - Px.gap; height: sheet.height + Px.gap
+            Rectangle { y: parent.height; width: parent.width; height: Math.max(0, body.y + bottom.y - parent.y - parent.height); color: "#a00b0b0e" }
+            Rectangle { anchors.fill: parent; color: "#0b0b0e" }
+            MouseArea { anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.AllButtons; onWheel: {} }
             Flickable {
                 id: sheet
-                visible: root.expanded && root.page !== ""
-                // The page at the bottom leaves its place when there is not enough of it.
+                width: parent.width
+                // The pages at the bottom leave their place when there is not enough of it.
                 readonly property real others: (zone.visible ? zone.height + Px.gap : 0) + (undo.visible ? undo.height + Px.gap : 0) + Px.gap * 4
-                readonly property real most: Px.at(Math.min(panel.height * .76, body.height - others))
+                readonly property real space: body.y + body.height - drop.y - others
+                readonly property real most: Px.at(Math.min(panel.height * .8, space))
                 readonly property real wanted: sheetPage.item ? sheetPage.item.implicitHeight : 0
                 height: Px.at(Math.min(wanted, most))
                 clip: true; boundsBehavior: Flickable.StopAtBounds; interactive: contentHeight > height
                 contentHeight: sheetPage.implicitHeight
                 Loader {
                     id: sheetPage
-                    active: sheet.visible
+                    active: drop.visible
                     width: sheet.width
                     onLoaded: if (item.room !== undefined) item.room = Qt.binding(() => sheet.most)
                     sourceComponent: ({settings: settingsPage, sound: soundPage, phone: phonePage, battery: batteryPage, clipboard: clipsPage, notes: notesPage, clock: clockPage, wifi: wifiPage, bluetooth: bluetoothPage, keys: keysPage})[root.page] || null
@@ -2045,8 +2064,8 @@ ShellRoot {
                         property real room: 500
                         Head {
                             text: root.notes.length ? "Notifications" : "No notifications"; onClosed: root.leavePage()
-                            Tool { width: Px.at(32); height: Px.at(32); glyph: root.quiet ? "\uf1f6" : "\uf0f3"; on: root.quiet; onClicked: root.quiet = !root.quiet }
-                            Tool { width: Px.at(32); height: Px.at(32); visible: root.notes.length > 0; glyph: "\uf1f8"; onClicked: { root.notes.slice().forEach(n => n.dismiss()); root.leavePage() } }
+                            Tool { width: Px.at(32); height: Px.at(32); glyph: root.quiet ? "bell-off" : "bell"; on: root.quiet; onClicked: root.quiet = !root.quiet }
+                            Tool { width: Px.at(32); height: Px.at(32); visible: root.notes.length > 0; glyph: "trash-2"; onClicked: { root.notes.slice().forEach(n => n.dismiss()); root.leavePage() } }
                         }
                         ListView {
                             height: Math.min(contentHeight, notesList.room - y)
@@ -2095,62 +2114,60 @@ ShellRoot {
                             }
                         }
                         Head { text: "Settings"; onClosed: root.leavePage()
-                            Tool { width: Px.at(32); height: Px.at(32); glyph: "\uf11c"; onClicked: root.show("keys") }
-                            Tool { width: Px.at(32); height: Px.at(32); glyph: "\uf100"; onClicked: { root.leavePage(); root.toggle() } }
+                            Tool { width: Px.at(32); height: Px.at(32); glyph: "keyboard"; onClicked: root.show("keys") }
+                            Tool { width: Px.at(32); height: Px.at(32); glyph: "chevrons-left"; onClicked: { root.leavePage(); root.toggle() } }
                         }
                         // Only there when something is stopped and needs a hand.
-                        Line { visible: !root.online; glyph: "\uf0ac"; text: "Chrome"; value: "start"; onClicked: root.startChrome("") }
-                        Line { visible: root.personal && !root.terminalReady; glyph: "\uf120"; text: "Terminal"; value: "start"; onClicked: { terminalPoll.restart = true; terminalPoll.running = true } }
-                        Line { visible: root.personal && root.status.drive === false; glyph: "\uf0c2"; text: "Google Drive"; value: "start"; onClicked: root.run(["systemctl", "--user", "restart", "rclone-drive.service"]) }
+                        Line { visible: !root.online; glyph: "globe"; text: "Chrome"; value: "start"; onClicked: root.startChrome("") }
+                        Line { visible: root.personal && !root.terminalReady; glyph: "terminal"; text: "Terminal"; value: "start"; onClicked: { terminalPoll.restart = true; terminalPoll.running = true } }
+                        Line { visible: root.personal && root.status.drive === false; glyph: "cloud"; text: "Google Drive"; value: "start"; onClicked: root.run(["systemctl", "--user", "restart", "rclone-drive.service"]) }
                         Repeater {
                             model: root.workspaces
                             delegate: Cells {
                                 id: group
                                 required property var modelData
-                                Line { glyph: "\uf07c"; text: group.modelData.name; onClicked: root.send("restore_workspace", {name: group.modelData.name}) }
-                                Tool { glyph: "\uf00d"; onClicked: root.setting("delete_workspace", {name: group.modelData.name}) }
+                                Line { glyph: "folder-open"; text: group.modelData.name; onClicked: root.send("restore_workspace", {name: group.modelData.name}) }
+                                Tool { glyph: "x"; onClicked: root.setting("delete_workspace", {name: group.modelData.name}) }
                             }
                         }
                         Tiles { visible: root.personal; group: "link" }
                         Tiles { visible: root.personal; group: "take" }
-                        Line { visible: !!root.sink; glyph: "\uf028"; text: "Sound"; value: root.sink ? root.sink.nickname || root.sink.description : ""; onClicked: root.show("sound") }
-                        Caption { visible: !!root.keyLight; text: "Keyboard light" }
-                        // Two or three levels are choices, more of them a strip.
+                        Line { visible: !!root.sink; implicitHeight: 34; glyph: "volume-2"; text: "Sound"; value: root.sink ? root.sink.nickname || root.sink.description : ""; onClicked: root.show("sound") }
+                        Level { glyph: "moon"; name: "Night light"; unit: " K"; from: 2000; to: 6500; step: 100; fine: 50; onTyping: on => root.typing(on); value: root.kelvin; onTapped: root.night(root.kelvin === 6500 ? 3000 : 6500); onSettled: v => root.night(v > 6400 ? 6500 : Math.round(v / 50) * 50) }
+                        // Two or three levels are choices, more of them a line.
                         Cells {
-                            visible: !!root.keyLight && root.keyLight.max <= 4
+                            visible: !!root.keyLight && root.keyLight.max <= 4; joined: true
+                            Label { glyph: "keyboard"; text: "Keyboard light" }
                             Repeater {
                                 model: root.keyLight && root.keyLight.max <= 4 ? root.keyLight.max + 1 : 0
-                                delegate: Line { required property int index; centered: true; text: index === 0 ? "Off" : root.keyLight.max === 1 ? "On" : index === root.keyLight.max ? "Full" : root.keyLight.max === 2 ? "Low" : String(index); on: root.keyLight.value === index; onClicked: root.setKeyLight(index) }
+                                delegate: Line { required property int index; implicitHeight: 34; centered: true; text: index === 0 ? "Off" : root.keyLight.max === 1 ? "On" : index === root.keyLight.max ? "Full" : root.keyLight.max === 2 ? "Low" : String(index); on: root.keyLight.value === index; onClicked: root.setKeyLight(index) }
                             }
                         }
-                        Level { visible: !!root.keyLight && root.keyLight.max > 4; glyph: "\uf11c"; from: 0; onTyping: on => root.typing(on); value: root.keyLight ? root.keyLight.value / root.keyLight.max * 100 : 0; onTapped: root.setKeyLight(root.keyLight.value ? 0 : root.keyLight.max); onSettled: v => root.setKeyLight(Math.round(v / 100 * root.keyLight.max)) }
-                        Caption { text: "Night light" }
-                        Level { glyph: "\uf186"; unit: " K"; from: 2000; to: 6500; step: 100; fine: 50; onTyping: on => root.typing(on); value: root.kelvin; onTapped: root.night(root.kelvin === 6500 ? 3000 : 6500); onSettled: v => root.night(v > 6400 ? 6500 : Math.round(v / 50) * 50) }
+                        Level { visible: !!root.keyLight && root.keyLight.max > 4; glyph: "keyboard"; name: "Keyboard light"; from: 0; onTyping: on => root.typing(on); value: root.keyLight ? root.keyLight.value / root.keyLight.max * 100 : 0; onTapped: root.setKeyLight(root.keyLight.value ? 0 : root.keyLight.max); onSettled: v => root.setKeyLight(Math.round(v / 100 * root.keyLight.max)) }
                         Repeater {
                             model: root.screens
-                            delegate: Stack {
+                            delegate: Cells {
                                 id: zoomRow
                                 required property var modelData
                                 function apply(percent) { zoomSet.command = ["vanta-zoom", "set", String(percent), modelData.name]; zoomSet.running = true }
-                                Caption { text: "Screen zoom" + (root.screens.length > 1 ? " · " + zoomRow.modelData.name : "") }
-                                Cells {
-                                    Tool { implicitWidth: 26; size: 11; glyph: "\uf068"; onClicked: zoomBar.step(-5) }
-                                    ZoomBar { id: zoomBar; value: zoomRow.modelData.percent; onPicked: percent => zoomRow.apply(percent) }
-                                    Tool { implicitWidth: 26; size: 11; glyph: "\u002b"; onClicked: zoomBar.step(5) }
-                                    // The value can also be typed.
-                                    Field {
-                                        id: zoomText
-                                        property bool loose: true
-                                        readonly property int own: 50
-                                        share: 0; font.pixelSize: 12
-                                        leftPadding: 4; rightPadding: 4; horizontalAlignment: TextInput.AlignHCenter
-                                        readonly property string shown: zoomBar.wanted + " %"
-                                        onShownChanged: if (!activeFocus) text = shown
-                                        Component.onCompleted: text = shown
-                                        onActiveFocusChanged: { if (activeFocus) { root.editing = true; text = String(zoomBar.wanted); selectAll() } else text = shown }
-                                        onAccepted: { const v = parseInt(text); focus = false; root.typing(false); if (v) zoomRow.apply(Math.max(50, Math.min(250, v))) }
-                                        Keys.onEscapePressed: { focus = false; root.typing(false) }
-                                    }
+                                joined: true
+                                Label { glyph: "monitor"; text: root.screens.length > 1 ? zoomRow.modelData.name : "Screen zoom" }
+                                Tool { implicitWidth: 26; size: 15; ground: "#151519"; glyph: "minus"; onClicked: zoomBar.step(-5) }
+                                ZoomBar { id: zoomBar; value: zoomRow.modelData.percent; onPicked: percent => zoomRow.apply(percent) }
+                                Tool { implicitWidth: 26; size: 15; ground: "#151519"; glyph: "plus"; onClicked: zoomBar.step(5) }
+                                // The value can also be typed.
+                                Field {
+                                    id: zoomText
+                                    property bool loose: true
+                                    readonly property int own: 58
+                                    share: 0; font.pixelSize: 12
+                                    leftPadding: 4; horizontalAlignment: TextInput.AlignRight; ground: "#151519"
+                                    readonly property string shown: zoomBar.wanted + " %"
+                                    onShownChanged: if (!activeFocus) text = shown
+                                    Component.onCompleted: text = shown
+                                    onActiveFocusChanged: { if (activeFocus) { root.editing = true; text = String(zoomBar.wanted); selectAll() } else text = shown }
+                                    onAccepted: { const v = parseInt(text); focus = false; root.typing(false); if (v) zoomRow.apply(Math.max(50, Math.min(250, v))) }
+                                    Keys.onEscapePressed: { focus = false; root.typing(false) }
                                 }
                             }
                         }
@@ -2161,30 +2178,7 @@ ShellRoot {
                     }
                 }
             }
-            // A page was closed: one click brings it back.
-            Line {
-                id: undo
-                visible: root.expanded && root.closed.length > 0; ground: "#1c1c21"
-                glyph: "\uf2ea"; text: root.closed.length ? root.closed[root.closed.length - 1].title : ""; value: "undo"
-                onClicked: root.undoClose()
-            }
-            // Where a row is dropped to stay at the bottom.
-            Rectangle {
-                visible: !!root.drag && !root.drag.glued; height: root.expanded ? Px.at(48) : 32; color: root.overLow ? "#3a3a42" : "#1c1c21"
-                Text { visible: root.expanded; anchors.centerIn: parent; text: "Keep at the bottom"; color: root.overLow ? "#ffffff" : "#a5a5ae"; font.pixelSize: 13 }
-            }
-            // The rows kept at the bottom.
-            ListView {
-                id: glue
-                visible: root.glued.length > 0
-                height: Px.at(Math.min(root.glued.reduce((s, i) => s + root.rowTall(i), 0), body.height * .85))
-                clip: true; boundsBehavior: Flickable.StopAtBounds; interactive: contentHeight > height
-                model: ScriptModel { values: root.glued; objectProp: "key" }
-                delegate: rowOf
-            }
-            }
         }
-        // Edge of the bar: drag to resize, normal size at 240, all the way left to fold it.
         BarEdge { z: 20; anchors { right: parent.right; top: parent.top; bottom: parent.bottom } width: 9; mark: 3.5 }
     }
     // from: where this part of the handle starts on the screen. It is taken anywhere on it: the edge follows the pointer
@@ -2424,9 +2418,10 @@ ShellRoot {
     // ---- What can be done with a tab: unfolds under it -----------------------------------
     // Opened by its button or a right click, left as soon as something is chosen or the pointer is elsewhere for a while.
     property string options: ""
+    onOptionsChanged: Qt.callLater(() => { const n = listed.findIndex(i => i.key === options); if (n >= 0) list.positionViewAtIndex(n, ListView.Contain) })
     function placeOf(i) { return i.low ? "bar" : i.hover ? "float" : i.view !== null ? "beside" : "alone" }
     function otherSpaces(i) { return spaces.filter(s => s.id !== homeOf[i.key]) }
-    function optionsTall(i) { return options === i.key ? Px.at(58) + Px.at(28) * 2 + Px.gap * 2 : 0 }
+    function optionsTall(i) { return options === i.key ? Px.at(58) + (Px.at(28) + Px.gap) * (otherSpaces(i).length ? 2 : 1) : 0 }
     function putAt(i, where) {
         options = ""
         const now = placeOf(i), again = () => all.find(o => o.key === i.key)
@@ -2445,7 +2440,6 @@ ShellRoot {
         if (what === "pin") setPin(i, !i.locked)
         else if (what === "duplicate") send("duplicate_tab", {id: i.id})
         else if (what === "sleep") send("discard_tab", {id: i.id})
-        else if (what === "glue") { setGlue(i, !i.glued); refresh() }
         else newSpace(i)
     }
     // ---- Menus of the other things ------------------------------------------------------

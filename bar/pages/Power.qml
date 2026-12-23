@@ -35,7 +35,7 @@ Stack {
     Rectangle {
         height: Px.at(56); color: "#151519"
         Text { x: 8; y: 6; text: Math.round(page.percent) + " %"; color: "#ffffff"; font { pixelSize: 24; weight: Font.DemiBold; features: ({tnum: 1}) } }
-        Text { anchors { right: parent.right; rightMargin: 8 } y: 13; color: page.state_ === "battery" ? "#77777f" : "#ffffff"; text: page.state_ === "charging" ? "\uf0e7" : page.state_ === "held" ? "\uf1e6" : ""; font { family: "Font Awesome 6 Free"; styleName: "Solid"; weight: Font.Black; pixelSize: 16 } }
+        Sign { anchors { right: parent.right; rightMargin: 8 } y: 12; color: page.state_ === "battery" ? "#77777f" : "#ffffff"; name: page.state_ === "charging" ? "battery-charging" : page.state_ === "held" ? "plug" : ""; size: 22 }
         Rectangle {
             anchors { left: parent.left; right: parent.right; bottom: parent.bottom; leftMargin: 8; rightMargin: 8; bottomMargin: 8 } height: 6; color: "#26262d"
             Rectangle { width: parent.width * Math.min(1, page.percent / 100); height: parent.height; color: "#d4d4da" }

@@ -6,11 +6,14 @@ Item {
     id: cells
     property real share: 1
     property bool down: false
+    // One surface, without lines inside.
+    property bool joined: false
+    readonly property real line: joined ? 0 : Px.gap
     readonly property var blocks: { const out = []; for (let i = 0; i < children.length; i++) if (!(children[i] instanceof Repeater) && children[i].visible && (children[i].share || children[i].own || children[i].implicitWidth > 0)) out.push(children[i]); return out }
-    implicitHeight: { const all = blocks.map(b => Px.at(b.implicitHeight)); return down ? all.reduce((a, b) => a + b + Px.gap, -Px.gap) : Math.max.apply(null, all.concat([0])) }
+    implicitHeight: { const all = blocks.map(b => Px.at(b.implicitHeight)); return down ? all.reduce((a, b) => a + b + cells.line, -cells.line) : Math.max.apply(null, all.concat([0])) }
     readonly property var plan: {
-        if (down) { let y = 0; return blocks.map(b => { const h = Px.at(b.implicitHeight), p = {b: b, x: 0, y: y, w: width, h: h}; y += h + Px.gap; return p }) }
-        const d = Px.dpr, line = Math.round(Px.gap * d), own = b => Math.round((b.own || b.implicitWidth) * d), shares = blocks.reduce((a, b) => a + (b.share || 0), 0)
+        if (down) { let y = 0; return blocks.map(b => { const h = Px.at(b.implicitHeight), p = {b: b, x: 0, y: y, w: width, h: h}; y += h + cells.line; return p }) }
+        const d = Px.dpr, line = Math.round(cells.line * d), own = b => Math.round((b.own || b.implicitWidth) * d), shares = blocks.reduce((a, b) => a + (b.share || 0), 0)
         const left = Math.max(0, Math.floor(width * d + .01) - line * (blocks.length - 1) - blocks.reduce((a, b) => a + (b.share ? 0 : own(b)), 0))
         let x = 0, given = 0, used = 0
         return blocks.map(b => {

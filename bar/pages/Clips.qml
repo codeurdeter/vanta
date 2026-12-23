@@ -25,8 +25,8 @@ Stack {
             Keys.onDownPressed: page.choice = Math.min(page.rows.length - 1, page.choice + 1)
             Keys.onUpPressed: page.choice = Math.max(0, page.choice - 1)
         }
-        Tool { visible: page.clips.length > 0; implicitWidth: 32; implicitHeight: 32; glyph: "\uf1f8"; onClicked: page.cleared() }
-        Tool { implicitWidth: 36; implicitHeight: 32; glyph: "\uf00d"; onClicked: page.closed() }
+        Tool { visible: page.clips.length > 0; implicitWidth: 32; implicitHeight: 32; glyph: "trash-2"; onClicked: page.cleared() }
+        Tool { implicitWidth: 36; implicitHeight: 32; glyph: "x"; onClicked: page.closed() }
     }
     Caption { visible: page.rows.length === 0; text: page.clips.length ? "Nothing with these words" : "Nothing copied yet" }
     ListView {
@@ -42,7 +42,7 @@ Stack {
             text: picture ? "" : modelData.text
             onClicked: page.chosen(modelData.clip)
             Icon { visible: row.picture; x: 8; y: 3; width: parent.width - 40; height: 54; fillMode: Image.PreserveAspectFit; horizontalAlignment: Image.AlignLeft; sourceSize.height: 108; asynchronous: true; source: visible ? "file://" + row.modelData.clip.image : "" }
-            Glyph { visible: row.containsMouse || containsMouse; anchors { right: parent.right; verticalCenter: parent.verticalCenter } implicitWidth: 28; size: 11; glyph: "\uf00d"; idle: "#6b6b75"; onClicked: page.forgotten(row.modelData.clip) }
+            Glyph { visible: row.containsMouse || containsMouse; anchors { right: parent.right; verticalCenter: parent.verticalCenter } implicitWidth: 28; size: 15; glyph: "x"; idle: "#6b6b75"; onClicked: page.forgotten(row.modelData.clip) }
             Rectangle { z: -1; anchors.fill: parent; visible: row.index === page.choice; color: "#2b2b33"; Rectangle { width: 2; height: parent.height; color: "#ffffff" } }
         }
     }

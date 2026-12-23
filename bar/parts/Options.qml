@@ -8,7 +8,6 @@ Column {
     // "alone", "beside", "float" or "bar".
     property string place: "alone"
     property bool pinned: false
-    property bool glued: false
     property bool tab: true
     property bool sleepy: false
     // The other spaces, as {id, name}.
@@ -53,11 +52,10 @@ Column {
         Choice { word: options.pinned ? "Unpin" : "Pin"; onClicked: options.asked("pin") }
         Choice { word: "Duplicate"; enabled: options.tab; onClicked: options.asked("duplicate") }
         Choice { word: "Sleep"; enabled: options.sleepy; onClicked: options.asked("sleep") }
-        Choice { word: options.glued ? "To the list" : "To bottom"; onClicked: options.asked("glue") }
+        Choice { word: "New space"; onClicked: options.asked("space") }
     }
     Cells {
-        width: parent.width
+        visible: options.spaces.length > 0; width: parent.width
         Repeater { model: options.spaces; delegate: Choice { required property var modelData; word: "To " + modelData.name; onClicked: options.moved(modelData.id) } }
-        Choice { word: "New space"; onClicked: options.asked("space") }
     }
 }

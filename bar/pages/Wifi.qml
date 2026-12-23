@@ -42,7 +42,7 @@ Stack {
 
     Head {
         text: page.card ? "Wi-Fi" : "No Wi-Fi card"; value: Networking.wifiHardwareEnabled ? "" : "switched off on the computer"; sub: page.sub; onBack: page.back(); onClosed: page.closed()
-        Tool { width: Px.at(32); height: Px.at(32); visible: !!page.card; glyph: "\uf011"; on: Networking.wifiEnabled; onClicked: Networking.wifiEnabled = !Networking.wifiEnabled }
+        Tool { width: Px.at(32); height: Px.at(32); visible: !!page.card; glyph: "power"; on: Networking.wifiEnabled; onClicked: Networking.wifiEnabled = !Networking.wifiEnabled }
     }
     ListView {
         // Always the same height: networks come and go while one is being aimed at.
@@ -58,7 +58,7 @@ Stack {
             Line {
                 id: line
                 width: parent.width; height: Px.at(28); acceptedButtons: Qt.LeftButton | Qt.RightButton
-                glyph: "\uf1eb"; faint: 1 - row.modelData.signalStrength
+                glyph: "wifi"; faint: 1 - row.modelData.signalStrength
                 text: row.modelData.name; on: row.modelData.connected
                 value: row.modelData.stateChanging || page.joining === row.modelData.name ? "connecting…" : row.modelData.connected ? "connected" : row.modelData.known ? "saved" : page.open(row.modelData) ? "open" : ""
                 onClicked: mouse => {
@@ -79,10 +79,10 @@ Stack {
                     onAccepted: if (text.length >= 8) { page.send(row.modelData.name, text); text = "" } else page.problem = "At least 8 characters"
                     Keys.onEscapePressed: { text = ""; page.asking = ""; page.typing(false) }
                 }
-                Tool { glyph: password.shown ? "\uf070" : "\uf06e"; onClicked: password.shown = !password.shown }
+                Tool { glyph: password.shown ? "eye-off" : "eye"; onClicked: password.shown = !password.shown }
             }
             Caption { visible: row.asked && page.problem !== ""; width: parent.width; text: page.problem; color: "#ffffff" }
         }
     }
-    Line { glyph: "\uf120"; text: "Advanced"; onClicked: page.advanced() }
+    Line { glyph: "terminal"; text: "Advanced"; onClicked: page.advanced() }
 }

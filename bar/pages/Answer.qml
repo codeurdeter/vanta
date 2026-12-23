@@ -34,8 +34,8 @@ Flickable {
         }
         Cells {
             visible: !!view.talk && !view.talk.busy
-            Line { glyph: "\uf0c5"; text: "Copy"; onClicked: view.copied(view.talk.turns[view.talk.turns.length - 1].answer) }
-            Line { visible: !!view.talk && view.talk.id !== ""; glyph: "\uf120"; text: "In a terminal"; onClicked: view.continued() }
+            Line { glyph: "copy"; text: "Copy"; onClicked: view.copied(view.talk.turns[view.talk.turns.length - 1].answer) }
+            Line { visible: !!view.talk && view.talk.id !== ""; glyph: "terminal"; text: "In a terminal"; onClicked: view.continued() }
         }
     }
 }
