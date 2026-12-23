@@ -24,10 +24,47 @@ function docked(c) { return !!c && (c.tags || []).some(t => t.replace(/\*$/, "")
 function bends(c) { return !!c && !c.xwayland && (isChrome(c) || /^foot(client)?$/i.test(c.class || "")) }
 // Minutes and seconds, hours when there are some.
 function clock(s) { s = Math.max(0, Math.floor(s || 0)); const two = n => String(n).padStart(2, "0"), h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60; return h ? h + ":" + two(m) + ":" + two(s % 60) : m + ":" + two(s % 60) }
+// Where each row of the bar is. One under the other, or two on each line, read from left to right: pages shown together have
+// lines of their own, and one that stays alone has the whole line. What a row unfolds (its choices, its controls, its page)
+// is as wide as the bar, under the line: no row ever changes its place on the line because of it.
+function lines(items, two, width, row, gap, at, extra, page) {
+    const rows = {}, group = i => i.block ? i.view : null, half = at(width / 2)
+    let y = 0, count = 0
+    for (let n = 0; n < items.length; count++) {
+        const a = items[n], b = two && items[n + 1] && group(a) === group(items[n + 1]) ? items[n + 1] : null, line = b ? [a, b] : [a]
+        const next = items[n + line.length], down = group(a) !== null && !!next && group(next) === group(a)
+        let under = row
+        line.forEach((i, k) => {
+            const e = extra(i)
+            rows[i.key] = {x: k ? half : 0, y: y, w: !b ? width : k ? width - half : half, second: k > 0, cut: !!b && !k && group(a) === null, down: down, more: under, extra: e, page: 0, tall: 0}
+            under += e
+        })
+        let above = false
+        for (const i of line) {
+            const p = page(i)
+            if (p <= 0) continue
+            if (above) under += gap
+            rows[i.key].page = under; rows[i.key].tall = p; under += p; above = true
+        }
+        y += under; n += line.length
+    }
+    return {rows: rows, height: y, count: count}
+}
+// The row under a point, and how far it is in it: from left to right with two on a line, from top to bottom otherwise.
+function under(lay, items, two, width, row, x, y) {
+    x = Math.max(0, Math.min(width - 1, x))
+    for (let n = 0; n < items.length; n++) {
+        const r = lay.rows[items[n].key]
+        if (!r) continue
+        if (y >= r.y && y < r.y + row && x >= r.x && x < r.x + r.w) return {index: n, part: two ? (x - r.x) / r.w : (y - r.y) / row}
+        if (y >= r.y + r.more && y < r.y + r.more + r.extra || r.tall && y >= r.y + r.page && y < r.y + r.page + r.tall) return {index: n, part: 1}
+    }
+    return null
+}
 // Heights of the pages of the bar, {key, want, least, kind}, in a room shared with the list. An ordinary page ("loose") gives
-// way first, so that five lines of the list stay; then a video or a game ("firm"), down to three lines, at the price of black
+// way first, so that five lines of the list stay (four with two tabs on each); then a video or a game ("firm"), down to three lines (two), at the price of black
 // around it; at last what was set by hand. Nothing goes under its `least`, except when there really is no room.
-function heights(pages, room, rows, row) {
+function heights(pages, room, rows, row, two) {
     const h = {}, sum = () => pages.reduce((s, p) => s + h[p.key], 0)
     for (const p of pages) h[p.key] = Math.max(p.want, p.least)
     const give = (kind, lines, least) => {
@@ -38,8 +75,8 @@ function heights(pages, room, rows, row) {
             for (const p of able) h[p.key] = Math.max(least(p), h[p.key] - over * h[p.key] / total)
         }
     }
-    give("loose", 5, p => Math.max(p.least, Math.min(p.want, 90)))
-    give("firm", 3, p => p.least)
+    give("loose", two ? 4 : 5, p => Math.max(p.least, Math.min(p.want, 90)))
+    give("firm", two ? 2 : 3, p => p.least)
     give("", 1, p => p.least)
     give("", 0, () => 0)
     return h
@@ -169,11 +206,12 @@ function buildItems(tabs, clients, map, order) {
 
 // The four places a page can have, drawn: the parts of the screen as "x,y,w,h" from 0 to 1, its own one with a star.
 // The bar is one of these parts, always at the top left: a page can go under it as well as beside another one.
-var shapes = {alone: "0,0,.28,1 .28,0,.72,1*", beside: "0,0,.28,1 .28,0,.36,1 .64,0,.36,1*", float: "0,0,.28,1 .28,0,.72,1 .44,.22,.4,.56*", bar: "0,0,.28,.5 .28,0,.72,1 0,.5,.28,.5*"}
+var shapes = {alone: "0,0,.28,1 .28,0,.72,1*", beside: "0,0,.28,1 .28,0,.36,1 .64,0,.36,1*", float: "0,0,.28,1 .28,0,.72,1 .44,.22,.4,.56*", bar: "0,0,.28,.5 .28,0,.72,1 0,.5,.28,.5*", upper: "0,0,.28,.3 .28,0,.72,1 0,.3,.28,.35* 0,.65,.28,.35", lower: "0,0,.28,.3 .28,0,.72,1 0,.3,.28,.35 0,.65,.28,.35*"}
 // Where a row is on the screen, drawn the same way, for a page shown together with others, one that floats and the one
 // at the bottom of the bar. Nothing for the rest.
-function sketch(item, clients) {
-    if (item.low) return shapes.bar
+// low: the pages shown in the bar, from top to bottom.
+function sketch(item, clients, low) {
+    if (item.low) return !low || low.length !== 2 ? shapes.bar : low[0].key === item.key ? shapes.upper : shapes.lower
     if (item.hover) return shapes.float
     if (item.view === null || item.view === undefined) return ""
     const panes = clients.filter(c => c.workspace.id === item.view && !c.floating && c.mapped !== false && c.size)

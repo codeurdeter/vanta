@@ -35,7 +35,7 @@ ShellRoot {
     // The list follows the page on the screen: its row is always in sight, and what can be done with a tab too.
     readonly property string activeRow: { const i = listed.find(i => i.active); return i ? i.key : "" }
     onActiveRowChanged: inSight.restart()
-    Timer { id: inSight; interval: 50; onTriggered: { const n = root.drag ? -1 : root.listed.findIndex(i => i.key === (root.options || root.activeRow)); if (n >= 0) list.positionViewAtIndex(n, ListView.Contain) } }
+    Timer { id: inSight; interval: 50; onTriggered: { if (!root.drag) root.reveal(root.options || root.activeRow) } }
     // Rows really drawn: an empty place is only a number in memory, seen while it is on screen.
     readonly property var listed: items.filter(i => !i.low && (i.kind !== "gap" || blank && i.key === gapAt))
     // Pages floating above the others, shown apart.
@@ -47,7 +47,7 @@ ShellRoot {
     property var workspaces: []
     property int barWidth: 240
     // From a quarter of the screen, what is wide goes side by side and gives its height to the pages.
-    readonly property bool broad: expanded && !!panel.screen && panel.width >= panel.screen.width / 4
+    readonly property bool broad: expanded && !!panel.screen && panel.width >= Math.max(440, panel.screen.width / 4)
     property int revision: -1
     property bool settingsLoaded: false
     property string query: ""
@@ -61,6 +61,7 @@ ShellRoot {
     property var drag: null
     property real dragY: 0
     property int dropIndex: -1
+    property var dropMark: null
     property string overKey: ""
     property string mergeKey: ""
     // Pointer position once the row has left the bar: it will float there.
@@ -606,9 +607,20 @@ ShellRoot {
         dispatch(swaps.map(s => 'hl.dsp.window.swap({window="address:' + s[0] + '",target="address:' + s[1] + '"})'))
         wmDebounce.restart()
     }
-    function rowAt(y) {
-        const i = list.indexAt(1, y), it = i < 0 ? null : list.itemAtIndex(i)
-        return it ? {index: i, part: (y - it.y) / it.height} : null
+    // Where every row is, in the list and among those of the pages shown in the bar.
+    function unfolds(i) { return optionsTall(i) + deckTall(i) }
+    readonly property var listLay: Logic.lines(listed, broad, list.width, rowHeight, Px.gap, Px.at, unfolds, () => 0)
+    readonly property var glueLay: Logic.lines(glued, broad, glue.width, rowHeight, Px.gap, Px.at, unfolds, lowTall)
+    readonly property var nowhere: ({x: 0, y: 0, w: 0, second: false, cut: false, down: false, more: 0, extra: 0, page: 0, tall: 0})
+    function rowAt(x, y) { return Logic.under(listLay, listed, broad, list.width, rowHeight, x, y + list.contentY) }
+    function gluedAt(x, y) { const at = Logic.under(glueLay, glued, broad, glue.width, rowHeight, x, y - bottom.y - glue.y + glue.contentY); return at ? at.index : -1 }
+    function scrollTo(y) { list.contentY = Px.at(Math.max(0, Math.min(list.contentHeight - list.height, y))) }
+    function reveal(key) {
+        const r = listLay.rows[key]
+        if (!r) return
+        const end = r.y + (r.extra ? r.more + r.extra : rowHeight)
+        if (end > list.contentY + list.height) scrollTo(end - list.height)
+        if (r.y < list.contentY) scrollTo(r.y)
     }
 
     // ---- Floating pages ------------------------------------------------------------------
@@ -780,7 +792,7 @@ ShellRoot {
     }
     // The room is shared by Logic.heights: nothing is ever drawn over something else.
     readonly property var lowPlan: Logic.heights(glued.map(i => ({key: i.key, want: lowOwn(i), least: lowLeast(i), kind: !lows[i.key] ? "" : lowHand(lows[i.key]) ? "hand" : lowFirm(i) ? "firm" : "loose"})).filter(p => p.want > 0),
-        body.height - sheet.others - glued.reduce((s, i) => s + rowHeight + deckTall(i), 0), listed.length, rowHeight)
+        body.height - sheet.others - titlesTall, listLay.count, rowHeight, broad)
     function lowWant(i) { return Px.at(lowPlan[i.key] || 0) }
     function lowFirm(i) { const l = lows[i.key]; return lowHand(l) || l.fill > 0 || !Logic.bends(winOf(i)) }
     function lowOwn(i) {
@@ -792,18 +804,21 @@ ShellRoot {
     // Their rows are at the bottom of the bar, each with its page: one does not go without the other. The pages close
     // for a panel or for the choices when these need the room; the titles stay.
     readonly property var glued: items.filter(i => i.low)
-    readonly property real gluedTall: glued.reduce((s, i) => s + rowHeight + optionsTall(i) + deckTall(i) + lowWant(i), 0)
+    // In a wide bar their titles share one line, and the pages follow: the one on the left is above.
+    readonly property bool shared: broad && glued.length === 2
+    readonly property real titlesTall: (shared ? rowHeight + Px.gap : glued.length * rowHeight) + glued.reduce((s, i) => s + deckTall(i), 0)
+    readonly property real gluedTall: titlesTall + glued.reduce((s, i) => s + optionsTall(i) + lowWant(i), 0)
     readonly property bool glueRoom: choosing ? body.height - sheet.others - gluedTall > 240 : page === "" || sheet.wanted <= sheet.space - gluedTall - Px.gap * 2
     function lowTall(i) { return glueRoom ? lowWant(i) : 0 }
-    function rowTall(i) { return rowHeight + optionsTall(i) + deckTall(i) + lowTall(i) }
-    // Where each page is, in the bar: y and h all of it, from and to what the list lets see of it.
+    // Where each page is, in the bar: y and h all of it, from and to what the list lets see of it, edge where it is pulled.
     readonly property real glueTop: body.y + bottom.y + glue.y
     readonly property var spots: {
         const out = [], top = glueTop
-        let y = top + glue.originY - glue.contentY
         if (glue.visible) for (const i of glued) {
-            const h = lowTall(i); y += rowTall(i)
-            if (h > 0) { const at = y - Px.gap - h; out.push({key: i.key, address: i.address, row: y - rowTall(i), y: at, h: h, from: Math.max(at, top), to: Math.min(at + h, top + glue.height)}) }
+            const r = glueLay.rows[i.key]
+            if (!r || !r.tall) continue
+            const y = top - glue.contentY + r.y, at = y + r.page - Px.gap
+            out.push({key: i.key, address: i.address, edge: r.second ? at : y, bare: r.second, y: at, h: r.tall, from: Math.max(at, top), to: Math.min(at + r.tall, top + glue.height)})
         }
         return out
     }
@@ -1000,9 +1015,9 @@ ShellRoot {
         if (x !== undefined) dragX = x
         dragY = y; overSpace = over_ || ""
         overLow = !dragOut && !overSpace && y > list.height
-        overWhom = overLow && !drag.low && glued.length >= lowLimit ? glued[glue.indexAt(1, y - bottom.y - glue.y + glue.contentY)] || lowOldest() : null
+        overWhom = overLow && !drag.low && glued.length >= lowLimit ? glued[gluedAt(dragX, y)] || lowOldest() : null
         if (dragOut || overLow) { hold.stop(); overKey = ""; mergeKey = ""; edgeScroll.stop(); return }
-        const at = rowAt(y + list.contentY), over = at && listed[at.index], part = at ? at.part : 0
+        const at = rowAt(dragX, y), over = at && listed[at.index], part = at ? at.part : 0
         // The edges of a row are the places before and after it.
         const before = part < .2, after = part > .8
         dropOut = !over || over.view === null || over.view !== drag.view
@@ -1010,6 +1025,8 @@ ShellRoot {
         if (inside && over.kind === "gap") { hold.stop(); overKey = ""; mergeKey = inside }
         else if (inside !== overKey || mergeKey !== inside && !hold.running) { overKey = inside; mergeKey = ""; inside ? hold.restart() : hold.stop() }
         dropIndex = !at ? (y < 0 ? 0 : listed.length) : at.index + Math.round(part)
+        const near = at || (listed.length ? {index: y < 0 ? 0 : listed.length - 1, part: y < 0 ? 0 : 1} : null), r = near && listLay.rows[listed[near.index].key]
+        dropMark = !r ? null : broad ? {x: Math.max(0, r.x + (near.part >= .5 ? r.w : 0) - 1), y: r.y, w: 2, h: rowHeight - Px.gap} : {x: 0, y: Math.max(0, r.y + (near.part >= .5 ? rowHeight + r.extra : 0) - 1), w: list.width, h: 2}
         edgeScroll.running = (y < 20 && list.contentY > 0) || (y > list.height - 20 && list.contentY < list.contentHeight - list.height)
     }
     function dragEnd() {
@@ -1018,7 +1035,7 @@ ShellRoot {
         if (down) {
             // Among those at the bottom, before the one under the pointer; after them all from the list.
             if (!item.low) { refresh(); return lowPut(items.find(i => i.key === item.key), 0, whom) }
-            const at = glue.indexAt(1, dragY - bottom.y - glue.y + glue.contentY), one = at >= 0 ? glued[at] : null
+            const at = gluedAt(dragX, dragY), one = at >= 0 ? glued[at] : null
             if (one && one.key !== item.key) order = Logic.moved(order, item.key, order.indexOf(one.key) + (glued.findIndex(i => i.key === item.key) < at ? 1 : 0))
             return refresh()
         }
@@ -1045,7 +1062,7 @@ ShellRoot {
     Timer { id: hold; interval: 500; onTriggered: root.mergeKey = root.overKey }
     Timer {
         id: edgeScroll; interval: 16; repeat: true
-        onTriggered: { list.contentY = Math.max(0, Math.min(list.contentHeight - list.height, list.contentY + (root.dragY < 20 ? -6 : 6))); root.dragMove(root.dragY, root.overSpace) }
+        onTriggered: { root.scrollTo(list.contentY + (root.dragY < 20 ? -6 : 6)); root.dragMove(root.dragY, root.overSpace) }
     }
 
     // ---- Bridge ------------------------------------------------------------------------
@@ -1605,11 +1622,12 @@ ShellRoot {
         // Its background leaves a hole where a page of the bar lies: seen and clicked through it.
         color: "transparent"
         mask: root.holes.length ? holed : null
-        // (its last pixels on the right, and under it when another one follows, are handles)
+        // (its last pixels on the right, and where two of them meet, are handles)
         component Hole: Region {
             property int nth
             readonly property var one: root.holes[nth] || null
-            y: one ? Math.ceil(one.from) : 0; width: one ? Math.floor(root.lowWide) - 8 : 0; height: one ? Math.max(0, Math.floor(one.to) - Math.ceil(one.from) - (nth + 1 < root.holes.length ? 6 : 0)) : 0; intersection: Intersection.Subtract
+            readonly property real over: one && one.bare ? 5 : 0
+            y: one ? Math.ceil(one.from) + over : 0; width: one ? Math.floor(root.lowWide) - 8 : 0; height: one ? Math.max(0, Math.floor(one.to) - Math.ceil(one.from) - over - (nth + 1 < root.holes.length ? 6 : 0)) : 0; intersection: Intersection.Subtract
         }
         Region { id: holed; width: panel.width; height: panel.height; Hole { nth: 0 } Hole { nth: 1 } }
         Repeater { model: root.walls.length; delegate: Rectangle { required property int index; readonly property var one: root.walls[index] || {y: 0, h: 0}; y: one.y; width: panel.width; height: one.h; color: "#0b0b0e" } }
@@ -1867,28 +1885,30 @@ ShellRoot {
                     readonly property bool vacant: modelData.kind === "gap"
                     readonly property bool here: vacant && root.blank && root.gapAt === modelData.key
                     readonly property bool numbered: root.numbers && modelData.place < 9 || vacant
+                    property real pressX: 0
                     property real pressY: 0
-                    width: ListView.view.width
+                    readonly property var place: root.listLay.rows[modelData.key] || root.glueLay.rows[modelData.key] || root.nowhere
+                    readonly property bool over: hover.hovered || onMore.hovered
+                    x: place.x; y: place.y; width: place.w; height: root.rowHeight; visible: width > 0
                     // Its own line, then what it plays when that is unfolded.
                     readonly property var parts: root.deckParts(modelData)
-                    readonly property real deckTall: root.deckTall(modelData)
                     readonly property real tall: root.rowHeight
                     readonly property real optionsTall: root.optionsTall(modelData)
                     readonly property bool asked: root.options === modelData.key
                     readonly property var sounding: root.heard.rows[modelData.key] || null
-                    readonly property string sketch: Logic.sketch(modelData, root.windows)
-                    readonly property real pageTall: root.lowTall(modelData)
-                    // Without its page, and without the line that ends it.
-                    readonly property real bodyTall: height - pageTall - (joined && !pageTall ? 0 : Px.gap)
-                    height: root.rowHeight + optionsTall + deckTall + pageTall
-                    z: pageTall ? 2 : 0
+                    readonly property string sketch: Logic.sketch(modelData, root.windows, root.glued)
+                    // Without the line that ends it, unless what it unfolds or its group goes on under it.
+                    readonly property bool opens: place.extra > 0 && place.more === tall
+                    readonly property real bodyTall: tall - (opens || place.down ? 0 : Px.gap)
+                    readonly property color ground: modelData.active || here ? "#2b2b33" : over && !root.drag ? "#212127" : modelData.shown ? "#1e1e24" : vacant ? "transparent" : "#151519"
+                    z: place.tall ? 2 : place.extra ? 1 : 0
                     opacity: dragged ? .35 : 1
                     acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
                     preventStealing: true
-                    onPressed: mouse => pressY = mouse.y
+                    onPressed: mouse => { pressX = mouse.x; pressY = mouse.y }
                     onPositionChanged: mouse => {
                         if (!(pressedButtons & Qt.LeftButton) || vacant) return
-                        if (!root.drag && Math.abs(mouse.y - pressY) > 6) root.drag = modelData
+                        if (!root.drag && (Math.abs(mouse.y - pressY) > 6 || root.broad && Math.abs(mouse.x - pressX) > 10)) root.drag = modelData
                         if (root.drag) { const out = mapToItem(null, mouse.x, mouse.y); root.dragOut = out.x > panel.width + 30 && !modelData.hover ? {x: root.screenOf.x + out.x, y: root.screenOf.y + out.y} : null; const p = mapToItem(spaceRow, mouse.x, mouse.y), l = mapToItem(list, mouse.x, mouse.y); root.dragMove(l.y, spaceRow.visible && p.y >= 0 && p.y < spaceRow.height && p.x >= 0 && p.x < spaceRow.width ? root.spaces[Math.floor(p.x / spaceRow.width * root.spaces.length)].id : "", l.x) }
                     }
                     onReleased: mouse => {
@@ -1918,8 +1938,14 @@ ShellRoot {
                             }
                         }
                     }
+                    // What it unfolds, as wide as the bar, on the same ground as the row.
+                    Item {
+                    id: more
+                    x: -row.x; y: row.place.more; width: root.lowWide; height: Math.max(0, row.place.extra - Px.gap); visible: row.place.extra > 0
+                    HoverHandler { id: onMore }
+                    Rectangle { anchors.fill: parent; color: row.ground }
                     Loader {
-                        y: row.tall; width: parent.width
+                        width: parent.width
                         active: row.asked
                         sourceComponent: Options {
                             place: root.placeOf(row.modelData); pinned: !!row.modelData.locked; tab: row.modelData.kind === "tab"; spaces: root.otherSpaces(row.modelData)
@@ -1929,22 +1955,22 @@ ShellRoot {
                             onMoved: space => { root.options = ""; root.moveToSpace(row.modelData, space) }
                         }
                     }
-                    Timer { interval: 1500; running: row.asked && !hover.hovered; onTriggered: root.options = "" }
+                    Timer { interval: 1500; running: row.asked && !row.over; onTriggered: root.options = "" }
                     Loader {
                         id: deck
-                        y: row.tall + row.optionsTall; width: parent.width
+                        y: row.optionsTall; width: parent.width
                         active: !!row.parts
                         sourceComponent: Deck {
                             flat: root.broad; buttons: !!row.parts && row.parts.buttons; strip: !!row.parts && row.parts.strip
-                            ink: hover.hovered && !root.drag || row.modelData.active ? "#b4b4bc" : "#6b6b75"; tab: row.modelData.kind === "tab"; muted: !!row.modelData.muted; sound: row.modelData.sound || null
+                            ink: row.over && !root.drag || row.modelData.active ? "#b4b4bc" : "#6b6b75"; tab: row.modelData.kind === "tab"; muted: !!row.modelData.muted; sound: row.modelData.sound || null
                             player: row.sounding ? row.sounding.player : null; nodes: row.sounding ? row.sounding.nodes : []
                             onTold: what => root.setSound(row.modelData.id, what)
                             onSilenced: root.send("mute_tab", {id: row.modelData.id})
                         }
                     }
+                    }
                     // Every row is a block of its own, with its controls; pages shown together are one block. An empty place is a hole.
-                    readonly property bool joined: (modelData.block === "first" || modelData.block === "middle")
-                    Rectangle { z: -2; width: parent.width; height: row.bodyTall; color: row.modelData.active || row.here ? "#2b2b33" : hover.hovered && !root.drag ? "#212127" : row.modelData.shown ? "#1e1e24" : row.vacant ? "transparent" : "#151519" }
+                    Rectangle { z: -2; width: parent.width - (row.place.cut ? Px.gap : 0); height: row.bodyTall; color: row.ground }
                     // What is on screen has a white edge. Shown together: one continuous edge.
                     Rectangle { z: 1; width: 3; height: row.bodyTall; color: row.modelData.active || row.here ? root.accent : "#55555e"; visible: (row.modelData.shown || row.here) }
                     Rectangle { z: 1; width: 3; height: row.bodyTall; color: "#3a3a42"; visible: row.modelData.block !== "" && !row.modelData.shown }
@@ -1959,40 +1985,57 @@ ShellRoot {
                     }
                     Icon { id: face; x: 10; y: Math.round((row.tall - Px.gap - 16) / 2); width: 16; height: 16; sourceSize: Qt.size(32, 32); source: row.picture; asynchronous: true; visible: root.pictured && !row.numbered; opacity: row.modelData.discarded ? .4 : 1 }
                     Sign { visible: root.pictured && face.status !== Image.Ready && !row.numbered; x: 10; width: 16; height: row.tall; name: "globe"; size: 16; color: "#55555e" }
-                    Text { visible: row.numbered && (root.pictured || row.vacant); x: 10; width: 16; height: row.tall; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; text: row.modelData.place + 1; color: row.vacant && !root.numbers && !row.here && !hover.hovered ? "#44444c" : "#ffffff"; font { pixelSize: 13; weight: Font.Bold } }
+                    Text { visible: row.numbered && (root.pictured || row.vacant); x: 10; width: 16; height: row.tall; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; text: row.modelData.place + 1; color: row.vacant && !root.numbers && !row.here && !row.over ? "#44444c" : "#ffffff"; font { pixelSize: 13; weight: Font.Bold } }
                     Text {
                         visible: root.expanded
                         height: row.tall
-                        anchors { left: parent.left; leftMargin: map.visible ? map.x + map.width : root.pictured || row.vacant ? 35 : 12; right: tools.left; top: parent.top }
+                        // Alone on its line it stops before the sign of the scrolling, in the middle.
+                        anchors { left: parent.left; leftMargin: map.visible ? map.x + map.width : root.pictured || row.vacant ? 35 : 12; right: tools.left; rightMargin: thumb.visible && root.broad && !row.modelData.low && row.width > root.lowWide * .6 ? Math.max(0, tools.x - row.width / 2 + 6) : 0; top: parent.top }
                         verticalAlignment: Text.AlignVCenter
                         text: row.merging ? (row.vacant ? "Put it here" : root.drag && row.modelData.view !== null && root.drag.view === row.modelData.view ? "Exchange them" : "Show together") : row.vacant ? "Empty" : row.modelData.title
                         elide: Text.ElideRight; textFormat: Text.PlainText
                         font.pixelSize: 14
-                        color: row.modelData.shown || hover.hovered || row.merging || row.here ? root.ink : row.vacant ? "#44444c" : row.modelData.discarded ? "#6b6b75" : "#b4b4bc"
+                        color: row.modelData.shown || row.over || row.merging || row.here ? root.ink : row.vacant ? "#44444c" : row.modelData.discarded ? "#6b6b75" : "#b4b4bc"
                     }
                     Row {
                         id: tools
                         visible: root.expanded
                         height: row.tall
                         anchors { right: parent.right; top: parent.top }
-                        Glyph { visible: !row.vacant && !row.modelData.born && (row.asked || hover.hovered && !row.modelData.locked && !root.drag); width: 30; height: parent.height; size: row.asked ? 14 : 16; idle: "#b4b4bc"; glyph: row.asked ? "chevron-up" : "ellipsis"; onClicked: root.options = row.asked ? "" : row.modelData.key }
+                        Glyph { visible: !row.vacant && !row.modelData.born && (row.asked || row.over && !row.modelData.locked && !root.drag); width: 30; height: parent.height; size: row.asked ? 14 : 16; idle: "#b4b4bc"; glyph: row.asked ? "chevron-up" : "ellipsis"; onClicked: root.options = row.asked ? "" : row.modelData.key }
                         // What it plays: unfolds the controls under the row.
                         // One sign of sound at a time: once the controls are open, theirs, and here an arrow to fold them.
-                        Glyph { visible: root.personal && !row.vacant && (!!row.sounding || row.modelData.deck); width: 30; height: parent.height; size: row.parts ? 14 : 16; idle: hover.hovered || row.modelData.active ? "#b4b4bc" : "#6b6b75"; glyph: row.parts ? "chevron-up" : row.modelData.muted || row.modelData.sound && row.modelData.sound.muted ? "volume-x" : "volume-2"; onClicked: root.deck(row.modelData) }
+                        Glyph { visible: root.personal && !row.vacant && (!!row.sounding || row.modelData.deck); width: 30; height: parent.height; size: row.parts ? 14 : 16; idle: row.over || row.modelData.active ? "#b4b4bc" : "#6b6b75"; glyph: row.parts ? "chevron-up" : row.modelData.muted || row.modelData.sound && row.modelData.sound.muted ? "volume-x" : "volume-2"; onClicked: root.deck(row.modelData) }
                         // Without pictures the number takes the place of the cross.
                         Text { visible: !root.pictured && root.numbers && row.modelData.place < 9 && !row.vacant; width: 32; height: parent.height; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; text: row.modelData.place + 1; color: "#ffffff"; font { pixelSize: 14; weight: Font.Bold } }
-                        Glyph { visible: !row.modelData.locked && (!row.vacant || hover.hovered) && !(root.numbers && !root.pictured && row.modelData.place < 9); width: 32; height: parent.height; size: 16; idle: hover.hovered ? "#c4c4cc" : "#55555e"; glyph: "x"; onClicked: root.close(row.modelData) }
+                        Glyph { visible: !row.modelData.locked && (!row.vacant || row.over) && !(root.numbers && !root.pictured && row.modelData.place < 9); width: 32; height: parent.height; size: 16; idle: row.over ? "#c4c4cc" : "#55555e"; glyph: "x"; onClicked: root.close(row.modelData) }
                     }
                 }
             }
-            ListView {
+            Flickable {
                 id: list
                 visible: !root.choosing
                 anchors { left: parent.left; right: parent.right; top: parent.top; bottom: bottom.top }
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
-                model: ScriptModel { values: root.listed; objectProp: "key" }
-                delegate: rowOf
+                contentWidth: width; contentHeight: root.listLay.height
+                HoverHandler { id: onList }
+                Repeater { model: ScriptModel { values: root.listed; objectProp: "key" } delegate: rowOf }
+                // More tabs than room: how far the list is. Between the two columns, where it is also pulled; with one column,
+                // against the edge of the bar. It goes behind what a row unfolds.
+                MouseArea {
+                    id: thumb
+                    readonly property real way: list.height - height
+                    property real grip: 0
+                    visible: root.expanded && list.contentHeight > list.height + 1; z: .5
+                    enabled: root.broad; hoverEnabled: true; preventStealing: true
+                    width: 13; height: Px.at(Math.max(28, list.height * list.height / Math.max(1, list.contentHeight)))
+                    x: root.broad ? Px.at(list.width / 2) - Px.gap - 6 : list.width - 9
+                    y: list.contentY + Px.at(way * Math.min(1, list.contentY / Math.max(1, list.contentHeight - list.height)))
+                    onPressed: mouse => grip = mouse.y
+                    onPositionChanged: mouse => { if (pressed && way > 0) root.scrollTo((mapToItem(list, 0, mouse.y).y - grip) / way * (list.contentHeight - list.height)) }
+                    Rectangle { x: root.broad ? 5 : 6; width: 3; height: parent.height; color: thumb.pressed ? "#ffffff" : thumb.containsMouse ? "#c4c4cc" : onList.hovered || list.moving ? "#8b8b94" : "#4a4a53" }
+                }
                 Text {
                     visible: root.expanded && !root.tabs.length
                     y: Math.max(list.contentHeight, 0) + 8; width: parent.width; padding: 8
@@ -2004,11 +2047,12 @@ ShellRoot {
             // Where the dragged row will land, and the row itself under the pointer.
             Rectangle {
                 visible: !!root.drag && root.mergeKey === "" && root.overSpace === "" && !root.dragOut && !root.overLow; z: 5
-                width: parent.width; height: 2; color: root.accent
-                y: { const at = list.itemAtIndex(root.dropIndex), last = list.itemAtIndex(list.count - 1); return Math.min(list.height - 2, Math.max(0, (at ? at.y : last ? last.y + last.height : 0) - list.contentY - 1)) }
+                readonly property var mark: root.dropMark || {x: 0, y: 0, w: 0, h: 0}
+                x: mark.x; width: mark.w; height: mark.h; color: root.accent
+                y: Math.min(list.height - 2, Math.max(0, mark.y - list.contentY))
             }
             Rectangle {
-                visible: !!root.drag; z: 6; width: parent.width; height: root.rowHeight; y: root.dragY - height / 2; color: "#e62b2b33"
+                visible: !!root.drag; z: 6; width: root.broad ? Px.at(parent.width / 2) : parent.width; x: Math.max(0, Math.min(parent.width - width, root.dragX - width / 2)); height: root.rowHeight; y: root.dragY - height / 2; color: "#e62b2b33"
                 Text { anchors.fill: parent; leftPadding: root.pictured ? 35 : 12; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; textFormat: Text.PlainText; text: !root.drag ? "" : root.dragOut ? "Float here" : root.drag.title; color: "#ffffff"; font.pixelSize: 12 }
             }
 
@@ -2092,13 +2136,13 @@ ShellRoot {
                 Text { visible: root.expanded; anchors.centerIn: parent; width: Math.min(implicitWidth, parent.width - 16); elide: Text.ElideRight; textFormat: Text.PlainText; text: root.overWhom ? "In place of " + root.overWhom.title : "Show in the bar"; color: root.overLow ? "#ffffff" : "#a5a5ae"; font.pixelSize: 13 }
             }
             // The pages shown in the bar, each under its row.
-            ListView {
+            Flickable {
                 id: glue
                 visible: root.glued.length > 0
-                height: Px.at(Math.min(root.glued.reduce((s, i) => s + root.rowTall(i), 0), body.height - sheet.others))
+                contentWidth: width; contentHeight: root.glueLay.height
+                height: Px.at(Math.min(root.glueLay.height, body.height - sheet.others))
                 clip: true; boundsBehavior: Flickable.StopAtBounds; interactive: contentHeight > height
-                model: ScriptModel { values: root.glued; objectProp: "key" }
-                delegate: rowOf
+                Repeater { model: ScriptModel { values: root.glued; objectProp: "key" } delegate: rowOf }
             }
             }
         }
@@ -2113,12 +2157,12 @@ ShellRoot {
                 readonly property var item: root.glued[index] || null
                 readonly property var spot: item && root.spots.find(s => s.key === item.key) || null
                 property var start: null
-                visible: !!spot && spot.row >= root.glueTop - 1 && root.page === "" && !root.choosing && !root.drag; z: 2
-                vertical: false; mark: -1; width: root.lowWide - 9; height: 14; y: spot ? spot.row - 6 : 0
+                visible: !!spot && spot.edge >= root.glueTop - 1 && root.page === "" && !root.choosing && !root.drag; z: 2
+                vertical: false; mark: -1; width: root.lowWide - 9; height: 14; y: spot ? spot.edge - 6 : 0
                 onPressed: mouse => {
                     const now = {}; for (const i of root.glued) if (root.lowTall(i)) now[i.key] = root.lowTall(i)
                     const above = index > 0 ? root.glued[index - 1] : null, over = above ? above.key : ""
-                    start = {y: mapToItem(null, 0, mouse.y).y, own: now[item.key], least: root.lowLeast(item), over: over, tall: now[over] || 0, most: over ? (now[over] || 60) - root.lowLeast(above) : Math.max(0, list.height - Math.min(2, root.listed.length) * root.rowHeight)}
+                    start = {y: mapToItem(null, 0, mouse.y).y, own: now[item.key], least: root.lowLeast(item), over: over, tall: now[over] || 0, most: over ? (now[over] || 60) - root.lowLeast(above) : Math.max(0, list.height - Math.min(2, root.listLay.count) * root.rowHeight)}
                     root.lowPulled = true; root.lowHeights(now); root.lowOver()
                 }
                 onPositionChanged: mouse => {
@@ -2127,7 +2171,7 @@ ShellRoot {
                     const next = {[item.key]: start.own + by}; if (start.over) next[start.over] = start.tall - by
                     root.lowHeights(next)
                 }
-                onReleased: { root.lowPulled = false; root.refresh() }
+                onReleased: { root.lowPulled = false; inSight.restart(); root.refresh() }
                 onCanceled: root.lowPulled = false
                 onDoubleClicked: { const own = {}; for (const i of root.glued) own[i.key] = 0; root.lowHeights(own); root.refresh() }
             }

@@ -335,3 +335,21 @@ test('the pages of the bar share its height without ever being drawn over each o
   // No room at all: smaller than they want rather than outside.
   const all=H([p('a',400,'firm',400),p('b',400,'firm',400)],600,2); assert.ok(all.a+all.b<=600);
 });
+
+test('two tabs on each line, read from left to right, the same rule for the list and for the pages of the bar', () => {
+  const i=(key,view=null,block='')=>({key,view,block}), none=()=>0, at=Math.round;
+  const lay=(items,two,extra=none,page=none)=>plain(L.lines(items,two,480,33,1,at,extra,page)), xy=l=>Object.fromEntries(Object.entries(l.rows).map(([k,r])=>[k,[r.x,r.y,r.w]]));
+  assert.deepEqual(xy(lay([i('a'),i('b'),i('c')],false)),{a:[0,0,480],b:[0,33,480],c:[0,66,480]});
+  const l=lay([i('a'),i('b'),i('c')],true); assert.deepEqual(xy(l),{a:[0,0,240],b:[240,0,240],c:[0,33,480]}); assert.deepEqual([l.count,l.height],[2,66]);
+  // Pages shown together keep lines of their own: the one before them has the whole line.
+  const g=lay([i('a'),i('x',5,'first'),i('y',5,'last'),i('b')],true); assert.deepEqual(xy(g),{a:[0,0,480],x:[0,33,240],y:[240,33,240],b:[0,66,480]});
+  const t=lay([i('x',5,'first'),i('y',5,'middle'),i('z',5,'last'),i('b')],true); assert.deepEqual([t.rows.x.down,t.rows.z.down,t.rows.x.cut,t.count],[true,false,false,3]);
+  // What is unfolded goes under the line, and moves nothing on it.
+  const e=lay([i('a'),i('b'),i('c')],true,k=>k.key==='b'?50:0); assert.deepEqual(xy(e),{a:[0,0,240],b:[240,0,240],c:[0,83,480]}); assert.equal(e.rows.b.more,33);
+  // Two pages under their titles on one line, a line between them.
+  const p=lay([i('a'),i('b')],true,none,()=>200); assert.deepEqual([p.rows.a.page,p.rows.b.page,p.height],[33,234,434]);
+  const o=lay([i('a'),i('b')],false,none,()=>200); assert.deepEqual([o.rows.a.page,o.rows.b.y,o.rows.b.page,o.height],[33,233,33,466]);
+  const u=(l,items,two,x,y)=>plain(L.under(l,items,two,480,33,x,y)), abc=[i('a'),i('b'),i('c')];
+  assert.deepEqual(u(l,abc,true,300,5),{index:1,part:.25}); assert.equal(u(l,abc,true,10,90),null); assert.equal(u(l,abc,true,-40,40).index,2);
+  assert.deepEqual(u(e,abc,true,10,60),{index:1,part:1}); assert.equal(u(p,[i('a'),i('b')],true,10,300).index,1);
+});
