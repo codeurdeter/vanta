@@ -1,0 +1,26 @@
+name: Source checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          node --check extension/worker.js
+          node --test tests/test_tiling.js
+          python3 -m compileall -q core tools
+          python3 tests/test_bridge.py
+          bash -n linux/start.sh linux/control.sh
+  windows-parse:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - shell: pwsh
+        run: |
+          Get-ChildItem windows/*.ps1 | ForEach-Object {
+            $tokens=$null; $errors=$null
+            $null=[System.Management.Automation.Language.Parser]::ParseFile($_.FullName,[ref]$tokens,[ref]$errors)
+            if($errors.Count){$errors | Out-String | Write-Error}
+          }

@@ -1,0 +1,100 @@
+import hashlib
+import json
+import pathlib
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+import urllib.error
+import urllib.request
+import zipfile
+import io
+import xml.etree.ElementTree as ET
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'core'))
+from bridge import Bridge
+
+
+def varint(data, i):
+    n = shift = 0
+    while True:
+        b = data[i]; i += 1
+        n |= (b & 127) << shift
+        if b < 128:
+            return n, i
+        shift += 7
+
+
+def fields(data):
+    result = {}
+    i = 0
+    while i < len(data):
+        tag, i = varint(data, i)
+        assert tag & 7 == 2
+        n, i = varint(data, i)
+        result[tag >> 3] = data[i:i+n]; i += n
+    return result
+
+
+class BridgeTest(unittest.TestCase):
+    def test_build_and_http(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = pathlib.Path(tmp)
+            src = ROOT / 'extension'
+            subprocess.run([sys.executable, str(ROOT/'tools/build_crx.py'), str(src), str(out)], check=True)
+            eid = (out / 'extension-id').read_text().strip()
+            crx = (out / 'ext' / eid / 'extension.crx').read_bytes()
+            self.assertEqual(crx[:4], b'Cr24')
+            version, n = struct.unpack('<II', crx[4:12])
+            self.assertEqual(version, 3)
+            header = fields(crx[12:12+n]); proof = fields(header[2]); signed = header[10000]
+            public = proof[1]; rawid = hashlib.sha256(public).digest()[:16]
+            self.assertEqual(fields(signed)[1], rawid)
+            self.assertEqual(eid, ''.join(chr(97+int(x,16)) for x in rawid.hex()))
+            archive = crx[12+n:]
+            with zipfile.ZipFile(io.BytesIO(archive)) as z:
+                self.assertEqual(z.testzip(), None)
+                self.assertEqual(set(z.namelist()), {'manifest.json','worker.js'})
+            (out/'public.der').write_bytes(public); (out/'sig').write_bytes(proof[2])
+            subprocess.run(['openssl','pkey','-pubin','-inform','DER','-in',str(out/'public.der'),'-out',str(out/'public.pem')], check=True)
+            payload = b'CRX3 SignedData\x00' + struct.pack('<I', len(signed)) + signed + archive
+            subprocess.run(['openssl','dgst','-sha256','-verify',str(out/'public.pem'),'-signature',str(out/'sig')],input=payload,check=True)
+            policy = json.loads((out/'policy.json').read_text())
+            self.assertEqual(policy['ExtensionSettings'][eid]['installation_mode'],'force_installed')
+            self.assertEqual(set(policy),{'ExtensionSettings'})
+            ET.parse(out/'ext'/eid/'update.xml')
+            b = Bridge(out, "test-ui-token"); b.start()
+            try:
+                base='http://127.0.0.1:9999'
+                def get(path):
+                    with urllib.request.urlopen(base+path, timeout=3) as r: return r.read()
+                def post(path, data, authorized=True):
+                    headers={'Content-Type':'application/json','Origin':'chrome-extension://'+eid,'X-Vanta-Bridge':eid} if authorized else {}
+                    req=urllib.request.Request(base+path, data=json.dumps(data).encode(),headers=headers)
+                    with urllib.request.urlopen(req,timeout=3) as r:return json.load(r)
+                self.assertEqual(json.loads(get('/health')),{'ready':True})
+                self.assertEqual(get(f'/ext/{eid}/extension.crx'),crx)
+                with self.assertRaises(urllib.error.HTTPError) as err:post('/state',[],False)
+                self.assertEqual(err.exception.code,403)
+                post('/state',[{'id':42,'active':True}]); self.assertEqual(b.snapshot(),([{'id':42,'active':True}],True))
+                b.queue('activate_tab',id=42);self.assertEqual(post('/poll',{})['commands'],[{'op':'activate_tab','id':42}])
+                for path, data in [('/ui/state', None), ('/ui/command', b'{"op":"reload"}')]:
+                    with self.assertRaises(urllib.error.HTTPError) as err:
+                        urllib.request.urlopen(urllib.request.Request(base+path, data=data),timeout=3)
+                    self.assertEqual(err.exception.code,403)
+                headers={'X-Vanta-UI':'test-ui-token','Content-Type':'application/json'}
+                def ui(path, data=None):
+                    req=urllib.request.Request(base+path,data=None if data is None else json.dumps(data).encode(),headers=headers)
+                    with urllib.request.urlopen(req,timeout=3) as r: return json.load(r)
+                self.assertEqual(ui('/ui/state'),{'tabs':[{'id':42,'active':True}],'online':True})
+                self.assertEqual(ui('/ui/command',{'op':'go_back'}),{})
+                self.assertEqual(post('/poll',{})['commands'],[{'op':'go_back'}])
+                with self.assertRaises(urllib.error.HTTPError) as err: ui('/ui/command',{'op':'bad'})
+                self.assertEqual(err.exception.code,400)
+
+            finally:
+                b.server.shutdown(); b.server.server_close()
+
+if __name__ == '__main__': unittest.main()
