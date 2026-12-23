@@ -52,7 +52,7 @@ function playerSound({volume:set=null, mute=null, play=null, time=null, step=nul
   if(given(time)) m.currentTime=time;
   if(given(step)) step>0?tube?.nextVideo?.():tube?.previousVideo?.();
   const live=!(m.duration<360000) || !!tube?.getVideoData?.()?.isLive;
-  const now={playing:!m.paused && !m.ended,time:live?0:m.currentTime,duration:live?0:m.duration,rate:m.playbackRate,steps:!!tube?.nextVideo};
+  const now={playing:!m.paused && !m.ended,time:live?0:m.currentTime,duration:live?0:m.duration,rate:m.playbackRate,steps:!!tube?.nextVideo,video:m.videoWidth>0};
   if(tube?.setVolume && tube.getVolume) {
     if(given(set)) {tube.setVolume(set); if(set>0) tube.unMute();}
     if(given(mute)) mute?tube.mute():tube.unMute();
@@ -149,6 +149,13 @@ async function execute(c) {
     case 'close_tab':
       if(selected) await chrome.tabs.remove(selected.id);
       break;
+    // Alone in a window that is not on the screen, a page still counts as seen for Chrome, which goes on drawing its video.
+    // Behind the page of another window it is really hidden: ten seconds later only its sound goes on. Nothing reloads.
+    case 'tuck': {
+      const from=wins.find(win=>win.id===selected?.windowId), to=wins.find(win=>win.id!==from?.id && win.id===c.windowId) || wins.find(win=>win.id!==from?.id);
+      if(from?.tabs.length===1 && to && !selected.pinned) await chrome.tabs.move(selected.id,{windowId:to.id,index:-1});
+      break;
+    }
     case 'move_tab': if(selected) await chrome.tabs.move(selected.id,{index:c.index}); break;
     case 'create_tab': {
       // The sidebar may name the browser window, so a side-by-side page is not disturbed.

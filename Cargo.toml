@@ -1,0 +1,21 @@
+[package]
+name = "vanta"
+version = "0.2.0"
+edition = "2021"
+description = "Everything the bar needs that is not drawing, in one small program"
+
+[dependencies]
+rusqlite = { version = "0.37", default-features = false, features = ["bundled"] }
+rustix = { version = "1", features = ["fs", "process"] }
+serde_json = "1"
+sha2 = "0.10"
+unicode-normalization = "0.1"
+x11rb = { version = "0.13", features = ["composite", "damage"] }
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

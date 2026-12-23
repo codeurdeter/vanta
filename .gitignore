@@ -1,6 +1,3 @@
-__pycache__/
-*.pyc
+target/
 *.key
 *.pem
-build/
-target/
