@@ -10,15 +10,15 @@ Stack {
     id: media
     signal opened(var player)
     signal typing(bool on)
-    // The page of a player that is already named just above.
-    property var named: player => false
+    // A player whose own page is in sight at the bottom of the bar has its controls there.
+    property var inSight: player => false
     // Its page in Chrome, with the volume of its own player when the extension knows it; and how to change it.
     property var tabOf: player => null
     signal sounded(int tab, var volume, var mute)
     readonly property var playing: Mpris.players.values.filter(p => p.isPlaying)
     property var last: null
     function browser(p) { return /chrom|firefox|mozilla/i.test(p.desktopEntry + p.identity + p.dbusName) }
-    readonly property var shown: (playing.length ? playing : Mpris.players.values.filter(p => p === last)).slice().sort((a, b) => browser(b) - browser(a)).slice(0, 3)
+    readonly property var shown: (playing.length ? playing : Mpris.players.values.filter(p => p === last)).filter(p => !inSight(p)).sort((a, b) => browser(b) - browser(a)).slice(0, 3)
     onPlayingChanged: { if (playing.length) { last = playing[0]; rest.stop() } else rest.restart() }
     Timer { id: rest; interval: 120000; onTriggered: media.last = null }
     readonly property var streams: shown.length ? Pipewire.nodes.values.filter(n => n.isStream && n.isSink && n.audio) : []
@@ -41,7 +41,7 @@ Stack {
             readonly property bool timed: modelData.positionSupported && modelData.lengthSupported && modelData.length > 0 && modelData.length < 360000
             Timer { interval: 1000; repeat: true; running: line.timed && line.modelData.isPlaying && media.visible; onTriggered: line.modelData.positionChanged() }
             Line {
-                visible: !media.named(line.modelData); ground: "#1c1c21"
+                ground: "#1c1c21"
                 text: [line.modelData.trackTitle || line.modelData.identity, line.modelData.trackArtist].filter(Boolean).join(" · ")
                 onClicked: media.opened(line.modelData)
             }

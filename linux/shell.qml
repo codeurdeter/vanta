@@ -6,6 +6,7 @@ import Quickshell.Hyprland
 import Quickshell.Io
 import Quickshell.Services.Notifications
 import Quickshell.Services.Pipewire
+import Quickshell.Services.SystemTray
 import Quickshell.Services.UPower
 import Quickshell.Wayland
 import "logic.js" as Logic
@@ -1275,7 +1276,7 @@ ShellRoot {
     function readWindows() {
         hypr.ask("j/clients", text => {
             if (text === windowsText) return
-            try { windows = JSON.parse(text); windowsText = text; refresh(); welcome(); pushOut(); settleFloats() } catch(e) { console.warn(e) }
+            try { windows = trayMenus(JSON.parse(text)); windowsText = text; refresh(); welcome(); pushOut(); settleFloats() } catch(e) { console.warn(e) }
         })
     }
     Process {
@@ -1851,7 +1852,7 @@ ShellRoot {
             Loader {
                 id: player
                 active: root.personal; visible: root.expanded && !!item && item.shown.length > 0
-                sourceComponent: Media { named: p => !!root.lowItem && root.playerItem(p) === root.lowItem; onOpened: player => root.openPlayer(player); onTyping: on => root.typing(on); tabOf: p => { const i = root.playerItem(p); return i && i.kind === "tab" ? root.tabs.find(t => t.id === i.id) || null : null }; onSounded: (tab, volume, mute) => root.setSound(tab, volume, mute) }
+                sourceComponent: Media { inSight: p => !!root.lowItem && root.playerItem(p) === root.lowItem; onOpened: player => root.openPlayer(player); onTyping: on => root.typing(on); tabOf: p => { const i = root.playerItem(p); return i && i.kind === "tab" ? root.tabs.find(t => t.id === i.id) || null : null }; onSounded: (tab, volume, mute) => root.setSound(tab, volume, mute) }
             }
             // Always there: brightness and sound
             Stack {
@@ -1883,6 +1884,23 @@ ShellRoot {
                         anchors.fill: parent; leftPadding: root.expanded ? 8 : 0; horizontalAlignment: root.expanded ? Text.AlignLeft : Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight
                         text: root.expanded ? Logic.shorter(root.clockText, dateHit.width - 10, t => dateSize.advanceWidth(t)) : Qt.formatDateTime(clock.date, "HH:mm"); textFormat: Text.PlainText
                         color: dateHit.containsMouse || root.page === "clock" ? "#ffffff" : root.ink; font { pixelSize: root.expanded ? 12 : 10; features: ({tnum: 1}) }
+                    }
+                }
+                // One block of their own: what comes later stays at this place.
+                Cells {
+                    property real own: root.tray.length * 28 + (root.tray.length - 1) * Px.gap
+                    visible: root.tray.length > 0; share: 0; down: foot.down
+                    Repeater {
+                        model: ScriptModel { values: root.tray; objectProp: "key" }
+                        delegate: MouseArea {
+                            id: trayCell
+                            required property var modelData
+                            implicitWidth: 28; implicitHeight: root.expanded ? 28 : 22; hoverEnabled: true
+                            acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
+                            onClicked: mouse => root.trayPress(modelData, mouse.button, trayCell)
+                            Rectangle { anchors.fill: parent; color: trayCell.pressed ? "#3a3a42" : trayCell.containsMouse ? "#2b2b33" : "#1c1c21" }
+                            Icon { anchors.centerIn: parent; width: 16; height: 16; sourceSize: Qt.size(32, 32); source: trayCell.modelData.icon }
+                        }
                     }
                 }
                 MouseArea {
@@ -2101,6 +2119,52 @@ ShellRoot {
         WlrLayershell.namespace: "vanta-shield"
         WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
     }
+
+    // ---- Programs that run out of sight ---------------------------------------------------
+    // Left of the battery, only those without a window. Programs of today announce themselves; the icons of old X11
+    // programs, and of Windows ones, come from vanta-service.
+    property var oldTray: []
+    readonly property var tray: !personal ? [] : SystemTray.items.values.filter(i => i.status !== Status.Passive && !/chrom/i.test(i.id + i.title) && !windows.some(w => Logic.sameApp(w.class || "", i.id + " " + i.title))).map(i => ({key: i.id, icon: i.icon, item: i}))
+        .concat(oldTray.map(o => ({key: "x" + o.id, icon: o.icon, id: o.id}))).slice(0, Math.max(2, Math.floor((panel.width - 170) / 29)))
+    function trayPress(t, button, source) {
+        if (t.item) {
+            if (button === Qt.MiddleButton) t.item.secondaryActivate()
+            else if (button === Qt.LeftButton && !t.item.onlyMenu) t.item.activate()
+            else if (t.item.hasMenu) trayMenu(t.item.menu, source)
+            return
+        }
+        // Windows programs open on a double click, one click of the bar is enough.
+        const p = source.mapToItem(null, source.width / 2, 0)
+        if (button === Qt.RightButton) menuDue = Date.now()
+        service.write(JSON.stringify({op: "tray", id: t.id, button: button === Qt.LeftButton ? 1 : button === Qt.RightButton ? 3 : 2, x: Math.round(screenOf.x + p.x), y: Math.round(screenOf.y + p.y), times: button === Qt.LeftButton ? 2 : 1}) + "\n")
+    }
+    // The menu of such a program, in the one of the bar.
+    property var trayFrom: null
+    QsMenuOpener { id: trayOpener }
+    readonly property var trayActions: trayFrom && trayOpener.children ? trayOpener.children.values.filter(e => !e.isSeparator && e.enabled && e.text).map(e => [(e.checkState === Qt.Checked ? "\u2713 " : "") + e.text.replace(/_(?=[^_])/g, ""), (from => () => e.hasChildren ? trayMenu(e, from) : e.triggered())(trayFrom)]) : []
+    onTrayActionsChanged: if (trayActions.length) openMenu({actions: trayActions}, trayFrom)
+    function trayMenu(handle, source) { trayFrom = null; trayOpener.menu = handle; trayFrom = source }
+    // A Windows program draws its own menu, as a window: it is neither a page nor a floating one, and goes beside the bar.
+    property double menuDue: 0
+    property var menus: ({})
+    function trayMenus(list) {
+        for (const a in menus) if (!list.some(w => w.address === a)) delete menus[a]
+        for (const w of list) if (w.xwayland && !menus[w.address] && Date.now() - menuDue < 1500 && !windows.some(o => o.address === w.address)) {
+            menus[w.address] = true; menuDue = 0
+            dispatch(['hl.dsp.window.move({x=' + room.x + ',y=' + Math.max(room.y, room.y + room.h - w.size[1]) + ',' + win(w.address) + '})'])
+        }
+        return list.filter(w => !menus[w.address])
+    }
+    readonly property bool usesX: windows.some(w => !!w.xwayland)
+    onUsesXChanged: if (usesX) service.write('{"op":"x11"}\n')
+    Process {
+        id: service
+        command: ["sh", "-c", 'for f in "$0/bin/vanta-service" "$0/service/target/release/vanta-service"; do [ -x "$f" ] && exec "$f"; done; exec sleep infinity', Quickshell.shellDir + "/.."]
+        running: root.personal; stdinEnabled: true
+        stdout: SplitParser { onRead: line => { try { const m = JSON.parse(line); if (m.tray) root.oldTray = m.tray.filter(i => i.icon) } catch(e) { console.warn(e) } } }
+        onExited: { root.oldTray = []; serviceRestart.restart() }
+    }
+    Timer { id: serviceRestart; interval: 2000; onTriggered: service.running = true }
 
     // ---- Right-click menu --------------------------------------------------------------
     function openMenu(item, source) { menuItem = item; menu.at = source.mapToItem(null, 0, 0).y; menu.visible = true }
