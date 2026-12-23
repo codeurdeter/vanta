@@ -105,7 +105,7 @@ function trailing(items, kept) {
     return items.slice(n).map(i => i.key)
 }
 
-// Sidebar rows. Tabs shown together with something else form one block, in screen order.
+// Sidebar rows. Tabs shown together with something else form one block, in the order of the list: the screen follows it.
 function buildItems(tabs, clients, map, order) {
     const focused = focusedClient(clients), view = focused ? focused.workspace.id : null
     const byAddress = {}, panes = {}
@@ -117,7 +117,7 @@ function buildItems(tabs, clients, map, order) {
     const items = natural.map(t => {
         const w = byAddress[map[t.windowId]], shown = !!w && t.paneActive, hover = !!w && hovering(w)
         return {key: "t" + t.id, kind: "tab", id: t.id, windowId: t.windowId, address: w ? w.address : "", title: t.title || "New tab", url: t.url || "", icon: t.favIconUrl || "",
-            audible: !!t.audible, muted: !!t.muted, discarded: !!t.discarded, paneActive: !!t.paneActive,
+            audible: !!t.audible, muted: !!t.muted, sound: t.sound || null, discarded: !!t.discarded, paneActive: !!t.paneActive,
             x: w ? w.at[0] * 10000 + w.at[1] : 0,
             hover: hover, kept: hover && !!w.pinned,
             view: shown && !hover && panes[w.workspace.id] > 1 ? w.workspace.id : null,
@@ -140,25 +140,93 @@ function buildItems(tabs, clients, map, order) {
     const result = [], done = {}
     for (const it of sorted) {
         if (done[it.key]) continue
-        const block = it.view === null ? [it] : sorted.filter(o => o.view === it.view).sort((a, b) => a.x - b.x)
+        const block = it.view === null ? [it] : sorted.filter(o => o.view === it.view)
         block.forEach((o, i) => { done[o.key] = true; o.block = block.length < 2 ? "" : i === 0 ? "first" : i === block.length - 1 ? "last" : "middle"; result.push(o) })
     }
-    // Floating pages are listed apart: they come last, so that places on screen are places in the list.
-    const hidden = i => i.hover
-    return result.filter(i => !hidden(i)).concat(result.filter(hidden))
+    // Floating pages and the one at the bottom keep their row, with a small map of the screen (see `sketch`).
+    return result
 }
 
-// Lines between panes shown together: one between the left pane and the others, one between stacked panes.
+// Where a row is on the screen, for its small map: the parts of the screen as "x,y,w,h" from 0 to 1, its own one with a
+// star, for a page shown together with others, one that floats and the one at the bottom of the bar. Nothing for the rest.
+function sketch(item, clients) {
+    if (item.low) return "0,0,1,1 0,.5,.5,.5*"
+    if (item.hover) return "0,0,1,1 .25,.22,.5,.56*"
+    if (item.view === null || item.view === undefined) return ""
+    const panes = clients.filter(c => c.workspace.id === item.view && !c.floating && c.mapped !== false && c.size)
+    if (panes.length < 2) return ""
+    const x = Math.min.apply(null, panes.map(c => c.at[0])), y = Math.min.apply(null, panes.map(c => c.at[1]))
+    const w = Math.max.apply(null, panes.map(c => c.at[0] + c.size[0])) - x, h = Math.max.apply(null, panes.map(c => c.at[1] + c.size[1])) - y
+    const part = v => String(Math.round(v * 50) / 50)
+    return panes.sort((a, b) => a.at[0] - b.at[0] || a.at[1] - b.at[1]).map(c => [(c.at[0] - x) / w, (c.at[1] - y) / h, c.size[0] / w, c.size[1] / h].map(part).join() + (c.address === item.address ? "*" : "")).join(" ")
+}
+// The same in whole points of a map of `w` by `h`, with `gap` between the parts.
+function drawn(text, w, h, gap) {
+    return text.split(" ").filter(Boolean).map(t => {
+        const mine = t.endsWith("*"), v = t.replace("*", "").split(",").map(Number)
+        const x = Math.round(v[0] * (w + gap)), y = Math.round(v[1] * (h + gap))
+        return {mine: mine, x: x, y: y, w: Math.max(1, Math.round((v[0] + v[2]) * (w + gap)) - gap - x), h: Math.max(1, Math.round((v[1] + v[3]) * (h + gap)) - gap - y)}
+    })
+}
+
+// Pages shown together: the left column and the others. Up to three pages, one on the left; from four on, two columns.
+function columns(clients) {
+    const now = focusedClient(clients)
+    if (!now) return {view: null, left: [], right: [], change: 0}
+    const panes = clients.filter(c => c.workspace.id === now.workspace.id && !c.floating && c.mapped !== false).sort((a, b) => a.at[0] - b.at[0] || a.at[1] - b.at[1])
+    const left = panes.filter(c => c.at[0] <= panes[0].at[0] + 2), right = panes.slice(left.length)
+    return {view: now.workspace.id, left: left, right: right, change: panes.length < 2 ? 0 : Math.max(1, Math.floor(panes.length / 2)) - left.length}
+}
+
+// The places on the screen, from left to right and from top to bottom, and the exchanges that put `wanted` (addresses,
+// in the order of the list) in these places: [[address, address]].
+function exchanges(clients, wanted) {
+    const c = columns(clients), slots = c.left.concat(c.right).sort((a, b) => a.at[1] - b.at[1] || a.at[0] - b.at[0]).map(w => w.address), swaps = []
+    if (slots.length < 2 || slots.length !== wanted.length || c.change || wanted.some(a => !slots.includes(a))) return []
+    wanted.forEach((a, i) => { if (slots[i] === a) return; const at = slots.indexOf(a); swaps.push([slots[i], a]); slots[at] = slots[i]; slots[i] = a })
+    return swaps
+}
+
+// A group drawn in the bar as it is on the screen: {key: {x, y, w, h, all, head, left, top, bottom}} for a block of rows.
+// `tall` gives the height that a row needs, `at` rounds to whole pixels. The longest column gives the height of the
+// group, the others share what is left.
+function cells(items, clients, width, gap, tall, at) {
+    const by = {}, out = {}, done = {}
+    for (const c of clients) by[c.address] = c
+    for (const i of items) {
+        if (i.view === null || i.view === undefined || done[i.view]) continue
+        done[i.view] = true
+        const block = items.filter(o => o.view === i.view && by[o.address]), from = Math.min.apply(null, block.map(o => by[o.address].at[0]))
+        const left = block.filter(o => by[o.address].at[0] <= from + 2), right = block.filter(o => !left.includes(o))
+        if (!right.length) continue
+        const end = Math.max.apply(null, block.map(o => by[o.address].at[0] + by[o.address].size[0]))
+        const part = Math.max(.3, Math.min(.7, by[left[0].address].size[0] / Math.max(1, end - from))), split = at((width - gap) * part)
+        const need = list => list.reduce((a, o) => a + tall(o), 0), all = Math.max(need(left), need(right))
+        for (const list of [left, right]) {
+            list.sort((a, b) => by[a.address].at[1] - by[b.address].at[1])
+            const more = (all - need(list)) / list.length
+            let y = 0, exact = 0
+            list.forEach((o, n) => {
+                exact += tall(o) + more
+                const next = n === list.length - 1 ? all : at(exact)
+                out[o.key] = {x: list === left ? 0 : split + gap, y: y, w: list === left ? split : width - split - gap, h: next - y, all: all, head: o === block[0], left: list === left, top: n === 0, bottom: n === list.length - 1}
+                y = next
+            })
+        }
+    }
+    return out
+}
+
+// Lines between panes shown together: one between the two columns, one between the panes of a column.
 function dividers(clients) {
     const now = focusedClient(clients)
     if (!now || clients.some(c => c.workspace.id === now.workspace.id && c.fullscreen > 0)) return []
-    const panes = clients.filter(c => c.workspace.id === now.workspace.id && !c.floating && c.mapped !== false).sort((a, b) => a.at[0] - b.at[0] || a.at[1] - b.at[1])
-    if (panes.length < 2) return []
-    const main = panes[0], stack = panes.slice(1), right = Math.max.apply(null, stack.map(c => c.at[0] + c.size[0]))
-    if (stack.some(c => c.at[0] < main.at[0] + main.size[0] - 2)) return []
-    const lines = [{key: "main", vertical: true, at: main.at[0] + main.size[0], from: main.at[0], size: right - main.at[0], start: main.at[1], length: main.size[1]}]
-    const top = stack[0].at[1], last = stack[stack.length - 1], height = last.at[1] + last.size[1] - top
-    stack.slice(0, -1).forEach(c => lines.push({key: c.address, vertical: false, at: c.at[1] + c.size[1], from: top, size: height, start: c.at[0], length: c.size[0], address: c.address, top: c.at[1]}))
+    const c = columns(clients)
+    if (!c.right.length) return []
+    const main = c.left[0], edge = main.at[0] + main.size[0], end = list => { const last = list[list.length - 1]; return last.at[1] + last.size[1] }
+    if (c.right.some(p => p.at[0] < edge - 2)) return []
+    const lines = [{key: "main", vertical: true, at: edge, from: main.at[0], size: Math.max.apply(null, c.right.map(p => p.at[0] + p.size[0])) - main.at[0], start: main.at[1], length: end(c.left) - main.at[1]}]
+    for (const list of [c.left, c.right]) list.slice(0, -1).forEach(p => lines.push({key: p.address, vertical: false, at: p.at[1] + p.size[1], from: list[0].at[1], size: end(list) - list[0].at[1], start: p.at[0], length: p.size[0], address: p.address, top: p.at[1]}))
     return lines
 }
 
@@ -383,6 +451,7 @@ function snapshot(items, homes, clients) {
         if (i.kind === "tab") r.url = i.url; else r.app = i.app
         if (i.locked) r.pin = true
         if (i.low) r.low = i.low
+        if (i.deck) r.deck = true
         const own = byAddress[i.address]
         if (i.hover && own) { r.hover = own.at.concat(own.size); if (i.kept) r.kept = true }
         if (i.view === null) return r
@@ -473,18 +542,37 @@ function within(c, x, y, margin) { return x >= c.at[0] - margin && y >= c.at[1] 
 function letters(text) { return plainText(text || "").replace(/[^a-z0-9]+/g, " ").trim() }
 // "Google Chrome" and "Chrome google-chrome org.mpris.MediaPlayer2.chromium.instance12" are the same one.
 function sameApp(stream, player) {
-    const a = letters(stream).split(" ").filter(w => w.length > 2 && !/^(google|mozilla|the|media|player|audio|stream|playback)$/.test(w)), b = letters(player)
+    const a = letters(stream).split(" ").filter(w => w.length > 2 && !/^(google|mozilla|the|media|player|audio|stream|playback|exe)$/.test(w)), b = letters(player)
     return a.some(w => b.includes(w))
 }
-// One entry for each application, whatever its number of streams.
-function byApp(nodes) {
-    const found = {}, list = []
-    for (const n of nodes) {
+// What each row plays: {rows: {key: {player, nodes}}, rest: what plays without a row of its own}. The pages of Chrome
+// have their own players, told by the extension; the sound of Chrome as a whole is only their last resort.
+function playing(items, players, streams, clients) {
+    const names = n => { const p = n.properties || {}; return [n.name, p["application.name"], p["application.process.binary"]].filter(Boolean).join(" ") }
+    const browser = n => { const b = (n.properties || {})["application.process.binary"]; return /^(google-)?chrom/i.test(b || n.name || "") }
+    const chrome = streams.filter(browser), own = streams.filter(n => !browser(n)), rows = {}, rest = [], pid = {}, used = []
+    for (const c of clients) pid[c.address] = c.pid
+    for (const i of items) {
+        if (i.kind === "tab" && (i.audible || i.muted || i.sound)) rows[i.key] = {player: null, nodes: chrome}
+        if (i.kind !== "window") continue
+        const nodes = own.filter(n => pid[i.address] > 1 && Number((n.properties || {})["application.process.id"]) === pid[i.address] || sameApp(names(n), i.app))
+        if (nodes.length) { rows[i.key] = {player: null, nodes: nodes}; used.push.apply(used, nodes) }
+    }
+    for (const p of players) {
+        if (/playerctld/.test(p.dbusName)) continue
+        const title = p.trackTitle || "", web = /chrom/i.test([p.desktopEntry, p.identity].join(" ")), loud = items.filter(i => i.kind === "tab" && i.audible), name = (p.desktopEntry || p.identity || "?").toLowerCase()
+        const row = web ? items.find(i => i.kind === "tab" && title && i.title.includes(title)) || (loud.length === 1 ? loud[0] : null) : items.find(i => i.kind === "window" && i.app.toLowerCase().includes(name))
+        if (row) rows[row.key] = {player: p, nodes: rows[row.key] ? rows[row.key].nodes : web ? chrome : []}
+        else if (!web) { const nodes = own.filter(n => !used.includes(n) && sameApp(names(n), [p.identity, p.desktopEntry, p.dbusName].join(" "))); used.push.apply(used, nodes); rest.push({key: p.dbusName || p.identity, name: p.identity, player: p, nodes: nodes}) }
+    }
+    const found = {}
+    for (const n of own) {
+        if (used.includes(n)) continue
         const p = n.properties || {}, name = p["application.name"] || n.description || n.nickname || n.name || "?"
-        if (!found[name]) list.push(found[name] = {key: name, name: name, nodes: []})
+        if (!found[name]) rest.push(found[name] = {key: name, name: name, player: null, nodes: []})
         found[name].nodes.push(n)
     }
-    return list.sort((a, b) => a.name.localeCompare(b.name))
+    return {rows: rows, rest: rest}
 }
 
 // ---- Claude: one line of JSON for each event --------------------------------------------

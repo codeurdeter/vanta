@@ -1,40 +1,33 @@
 import QtQuick
 import Quickshell.Services.Pipewire
-import "logic.js" as Logic
+import Quickshell
 
-// Sound: each application on its own, where it goes, and the microphone. The bar of the whole sound stays below.
+// Sound: where it goes, and the microphone. What plays has its controls under its own row; here only what has no row.
 Stack {
     id: page
     signal typing(bool on)
     signal back()
     signal closed()
     property bool sub: false
+    property var rest: []
     readonly property var outputs: Pipewire.nodes.values.filter(n => n.isSink && !n.isStream && n.type !== undefined && n.audio)
     readonly property var inputs: Pipewire.nodes.values.filter(n => !n.isSink && !n.isStream && n.audio && !/\.monitor$/.test(n.name))
-    readonly property var streams: Pipewire.nodes.values.filter(n => n.isStream && n.isSink && n.audio)
     readonly property var mic: Pipewire.defaultAudioSource
     readonly property var sink: Pipewire.defaultAudioSink
     readonly property bool silent: !!sink && !!sink.audio && sink.audio.muted
-    PwObjectTracker { objects: page.streams.concat(page.mic ? [page.mic] : [], page.sink ? [page.sink] : []) }
+    PwObjectTracker { objects: [page.mic, page.sink].filter(Boolean) }
     function label(n) { return (n.nickname && n.description && n.description.length > 34 ? n.nickname : n.description || n.nickname || n.name).replace(/^Built-in Audio /, "Built-in ") }
     Head {
         text: "Sound"; sub: page.sub; onBack: page.back(); onClosed: page.closed()
         Tool { visible: !!page.sink; width: Px.at(32); height: Px.at(32); glyph: page.silent ? "\uf6a9" : "\uf028"; on: page.silent; onClicked: page.sink.audio.muted = !page.sink.audio.muted }
     }
     Repeater {
-        model: Logic.byApp(page.streams)
+        model: ScriptModel { values: page.rest; objectProp: "key" }
         delegate: Stack {
             id: app
             required property var modelData
-            readonly property var audio: modelData.nodes[0].audio
             Caption { text: app.modelData.name }
-            Level {
-                from: 0
-                glyph: app.audio && app.audio.muted ? "\uf6a9" : "\uf028"; off: !!app.audio && app.audio.muted; value: app.audio ? app.audio.volume * 100 : 0
-                onTyping: on => page.typing(on)
-                onTapped: { const m = !app.audio.muted; app.modelData.nodes.forEach(n => n.audio.muted = m) }
-                onPicked: v => app.modelData.nodes.forEach(n => { n.audio.muted = false; n.audio.volume = v / 100 })
-            }
+            Deck { player: app.modelData.player; nodes: app.modelData.nodes; onTyping: on => page.typing(on) }
         }
     }
     Caption { visible: page.outputs.length > 0; text: "Goes to" }

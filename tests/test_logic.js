@@ -18,7 +18,7 @@ test('windows that float by themselves join the floating pages', () => {
   assert.equal(L.arrivals([dialog,foot('0xf',1,1)]).length,1);
   assert.equal(L.arrivals([{...dialog,tags:['hover','born']}]).length,0);
   assert.equal(L.arrivals([{...dialog,size:[90,40]},{...dialog,xwayland:true,title:''},{...dialog,mapped:false}]).length,0);
-  const items=L.buildItems([],[{...dialog,tags:['hover','born']},foot('0xf',1,1)],{},[]);
+  const items=L.buildItems([],[{...dialog,tags:['hover','born']},foot('0xf',1,1)],{},['w0xf']);
   assert.deepEqual(plain(items.map(i=>[i.key,i.hover,!!i.born])),[['w0xf',false,false],['w0xd',true,true]]);
   assert.equal(L.snapshot(items,{},[{...dialog,tags:['hover','born']},foot('0xf',1,1)]).length,1);
 });
@@ -51,7 +51,6 @@ test('the sound of an application is found from its player', () => {
   assert.ok(L.sameApp('Google Chrome','Chrome google-chrome org.mpris.MediaPlayer2.chromium.instance12'));
   assert.ok(L.sameApp('Firefox','Mozilla Firefox firefox'));
   assert.ok(!L.sameApp('Firefox','Chrome google-chrome')); assert.ok(!L.sameApp('Audio stream','Media Player vlc'));
-  assert.deepEqual(plain(L.byApp([{name:'b',properties:{'application.name':'B'}},{name:'a'},{name:'b2',properties:{'application.name':'B'}}]).map(a=>[a.name,a.nodes.length])),[['a',1],['B',2]]);
 });
 test('addresses, hosts and searches', () => {
   assert.equal(L.toUrl('claude.ai'),'https://claude.ai');
@@ -71,11 +70,11 @@ test('Chrome windows are matched by title, elimination and memory', () => {
   const two=[tab(1,10,'A',true),tab(2,20,'B',true)];
   assert.deepEqual(plain(L.mapWindows(two,[chrome('0xa','A',1,0),chrome('0xb','B',2,1)],{10:'0xb',20:'0xa'})),{10:'0xa',20:'0xb'});
 });
-test('things shown together form one block, left to right', () => {
+test('things shown together form one block, in the order of the list', () => {
   const tabs=[tab(1,10,'A',true,0),tab(2,10,'B',false,1)];
   const clients=[chrome('0xa','A',1,1,960),foot('0xf',1,0,0),foot('0xe',2,2)];
   const items=L.buildItems(tabs,clients,{10:'0xa'},['t1','t2','w0xe','w0xf']);
-  assert.deepEqual(plain(items.map(i=>[i.key,i.block,i.shown,i.active])),[['w0xf','first',true,true],['t1','last',true,false],['t2','',false,false],['w0xe','',false,false]]);
+  assert.deepEqual(plain(items.map(i=>[i.key,i.block,i.shown,i.active])),[['t1','first',true,false],['w0xf','last',true,true],['t2','',false,false],['w0xe','',false,false]]);
 });
 test('new rows go last and popups are listed only when identified', () => {
   const tabs=[tab(1,10,'A',true)], main=chrome('0xa','A',1,1), popup=chrome('0xp','Sign in',2,0);
@@ -185,7 +184,7 @@ test('battery warnings come once for each step', () => {
   assert.deepEqual([L.duration(4000),L.duration(300),L.duration(3600),L.duration(0)],['1 h 07','5 min','1 h','']);
   assert.deepEqual([L.batteryState(false,'Charging'),L.batteryState(false,'Not charging'),L.batteryState(true,'Discharging')],['charging','held','battery']);
 });
-test('floating pages are apart, keep their tab and their place', () => {
+test('floating pages keep their row, their tab and their place', () => {
   const tabs=[tab(1,10,'A',true),tab(2,20,'B',true)], b={...chrome('0xb','B',5,0,500),floating:true,tags:['hover'],size:[600,400]}, a={...chrome('0xa','A',5,1,240),size:[1000,800]};
   const map=plain(L.mapWindows(tabs,[a,b],{})); assert.deepEqual(map,{10:'0xa',20:'0xb'});
   const items=plain(L.buildItems(tabs,[a,b],map,[]));
@@ -277,9 +276,44 @@ test('the whole name of a command comes before a search', () => {
   assert.equal(L.choices('Restart Chrome',[],[],actions,[],{})[0].key,'cr');
   assert.equal(L.choices('restart',[],[],actions,[],{})[0].kind,'web');
 });
+test('a small map tells where each page is', () => {
+  const at=(a,x,y,w,h)=>({...foot(a,5,1,x),at:[x,y],size:[w,h]}), four=[at('0xa',240,0,840,540),at('0xb',240,540,840,540),at('0xc',1080,0,840,540),at('0xd',1080,540,840,540)];
+  assert.equal(L.sketch({address:'0xb',view:5},four),'0,0,0.5,0.5 0,0.5,0.5,0.5* 0.5,0,0.5,0.5 0.5,0.5,0.5,0.5');
+  assert.equal(L.sketch({address:'0xb',view:null},four),''); assert.ok(L.sketch({low:1},four).endsWith('*')); assert.ok(L.sketch({hover:true},four).endsWith('*'));
+  const map=plain(L.drawn(L.sketch({address:'0xb',view:5},four),21,13,1));
+  assert.deepEqual(map.map(m=>[m.mine,m.x,m.y,m.w,m.h]),[[false,0,0,10,6],[true,0,7,10,6],[false,11,0,10,6],[false,11,7,10,6]]);
+  // Two columns from four pages on, one page alone on the left before.
+  const cols=l=>{const c=plain(L.columns(l.map((w,i)=>({...w,focusHistoryID:i}))));return [c.left.length,c.right.length,c.change];};
+  assert.deepEqual(cols(four),[2,2,0]);
+  assert.deepEqual(cols([four[0],four[2],{...four[3],at:[1080,300]},{...four[3],at:[1080,700]}]),[1,3,1]);
+  assert.deepEqual(cols([four[0],four[1],four[2]]),[2,1,-1]); assert.deepEqual(cols([four[0]]),[1,0,0]);
+  assert.deepEqual(plain(L.dividers(four.map((w,i)=>({...w,focusHistoryID:i})))).map(l=>[l.key,l.vertical,l.at,l.length]),[['main',true,1080,1080],['0xa',false,540,840],['0xc',false,540,840]]);
+});
+test('what plays is found with its own row', () => {
+  const node=(name,binary,pid)=>({name,properties:{'application.name':name,'application.process.binary':binary,'application.process.id':String(pid)}});
+  const items=[{key:'t1',kind:'tab',title:'Song A - YouTube',audible:true},{key:'t2',kind:'tab',title:'Mail',audible:false},{key:'t3',kind:'tab',title:'Other',audible:true},{key:'w1',kind:'window',address:'0x1',app:'hearthstone.exe'},{key:'w2',kind:'window',address:'0x2',app:'mpv'}];
+  const chromeNode=node('Google Chrome','chrome',9), game=node('Hearthstone.exe','wine64-preloader',3), film=node('mpv','mpv',22), lost=node('Radio','radio',5);
+  const web={identity:'Chrome',desktopEntry:'google-chrome',dbusName:'org.mpris.MediaPlayer2.chromium.instance9',trackTitle:'Song A'}, proxy={identity:'Chrome',dbusName:'org.mpris.MediaPlayer2.playerctld'}, music={identity:'Spotify',desktopEntry:'spotify',dbusName:'org.mpris.MediaPlayer2.spotify'};
+  const p=L.playing(items,[proxy,web,music],[chromeNode,game,film,lost],[{address:'0x1',pid:2},{address:'0x2',pid:22}]);
+  assert.deepEqual(Object.keys(p.rows).sort(),['t1','t3','w1','w2']);
+  assert.ok(p.rows.t1.player===web && p.rows.t3.player===null && p.rows.w1.nodes[0]===game && p.rows.w2.nodes[0]===film);
+  assert.deepEqual(plain(p.rest.map(r=>r.name)),['Spotify','Radio']);
+  assert.equal(L.playing([],[web],[chromeNode],[]).rest.length,0);
+});
 test('a page asked by a program is found again', () => {
   const at='http://127.0.0.1:9990/?folder=/home/me/my%20work';
   assert.ok(L.samePage(at,'http://127.0.0.1:9990/?tkn=abc&folder=/home/me/my%20work')); assert.ok(L.samePage(at.replace(/\/home/g,'%2Fhome'),at));
   assert.ok(!L.samePage(at,'http://127.0.0.1:9990/?folder=/home/me')); assert.ok(!L.samePage('',''));
   assert.ok(!L.samePage(at,at+'&payload=x'));
+});
+test('a group is drawn as it is on the screen, and the screen follows the list', () => {
+  const at=(a,x,y,w,h,f=1)=>({...foot(a,5,f,x),at:[x,y],size:[w,h]}), row=a=>({key:'w'+a,address:a,view:5});
+  const three=[at('0xa',240,0,840,1080,0),at('0xb',1080,0,840,540),at('0xc',1080,540,840,540)];
+  const c=plain(L.cells([row('0xa'),row('0xb'),row('0xc'),{key:'x',view:null}],three,601,1,()=>32,Math.round));
+  assert.deepEqual(['w0xa','w0xb','w0xc'].map(k=>[c[k].x,c[k].y,c[k].w,c[k].h,c[k].all,c[k].head]),[[0,0,300,64,64,true],[301,0,300,32,64,false],[301,32,300,32,64,false]]);
+  assert.equal(c.x,undefined);
+  // Controls under one page make its column higher, the other one follows.
+  assert.equal(plain(L.cells([row('0xa'),row('0xb'),row('0xc')],three,601,1,o=>o.address==='0xb'?90:32,Math.round)).w0xa.h,122);
+  assert.deepEqual(plain(L.exchanges(three,['0xa','0xb','0xc'])),[]); assert.deepEqual(plain(L.exchanges(three,['0xc','0xa','0xb'])),[['0xa','0xc'],['0xb','0xa']]);
+  assert.deepEqual(plain(L.exchanges(three,['0xa','0xb'])),[]);
 });

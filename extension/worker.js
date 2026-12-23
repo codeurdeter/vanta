@@ -40,17 +40,23 @@ async function icon({url,favIconUrl}) {
 }
 // The volume of a video is the one of its own player, so that its slider follows. Only the page whose player is in the
 // sidebar is looked into, and only its volume comes out. Runs inside the page: YouTube and Twitch keep a volume of
-// their own, elsewhere it is the one of the video. `set` from 0 to 100, `mute` true or false.
-function playerSound(set, mute) {
+// their own, elsewhere it is the one of the video. `volume` from 0 to 100, `mute` and `play` true or false, `time` in
+// seconds, `step` 1 or -1 for the next or the previous one.
+function playerSound({volume:set=null, mute=null, play=null, time=null, step=null}) {
   const media=[...document.querySelectorAll('video,audio')].filter(m=>m.readyState>0 || m.currentSrc);
   const size=m=>m.clientWidth*m.clientHeight, m=media.sort((a,b)=>a.paused-b.paused || size(b)-size(a))[0];
   if(!m) return null;
   const given=v=>v!==null && v!==undefined;
   const tube=m.closest('.html5-video-player');
+  if(given(play)) play?m.play().catch(()=>{}):m.pause();
+  if(given(time)) m.currentTime=time;
+  if(given(step)) step>0?tube?.nextVideo?.():tube?.previousVideo?.();
+  const live=!(m.duration<360000) || !!tube?.getVideoData?.()?.isLive;
+  const now={playing:!m.paused && !m.ended,time:live?0:m.currentTime,duration:live?0:m.duration,rate:m.playbackRate,steps:!!tube?.nextVideo};
   if(tube?.setVolume && tube.getVolume) {
     if(given(set)) {tube.setVolume(set); if(set>0) tube.unMute();}
     if(given(mute)) mute?tube.mute():tube.unMute();
-    return {volume:Math.round(given(set)?set:tube.getVolume()),muted:given(mute)?mute:given(set)&&set>0?false:tube.isMuted(),playing:!m.paused};
+    return {volume:Math.round(given(set)?set:tube.getVolume()),muted:given(mute)?mute:given(set)&&set>0?false:tube.isMuted(),...now};
   }
   let player=m;
   if(/(^|\.)twitch\.tv$/.test(location.hostname)) for(let n=m,up=0;n && player===m && up<12;n=n.parentElement,up++) {
@@ -62,24 +68,26 @@ function playerSound(set, mute) {
   }
   if(given(set)) {player.volume=set/100; if(set>0) player.muted=false;}
   if(given(mute)) player.muted=mute;
-  return {volume:Math.round(player.volume*100),muted:!!player.muted,playing:!m.paused};
+  return {volume:Math.round(player.volume*100),muted:!!player.muted,...now};
 }
-// Tells when the volume is changed in the page itself.
+// Tells when the page itself changes the volume, plays, stops or moves.
 function listenSound() {
   if(globalThis.vantaSound) return; globalThis.vantaSound=true;
   let timer;
-  for(const e of ['volumechange','playing','loadedmetadata']) document.addEventListener(e,()=>{clearTimeout(timer); timer=setTimeout(()=>{try {chrome.runtime.sendMessage({sound:true}).catch(()=>{});} catch {}},60);},true);
+  for(const e of ['volumechange','playing','pause','ended','seeked','ratechange','loadedmetadata']) document.addEventListener(e,()=>{clearTimeout(timer); timer=setTimeout(()=>{try {chrome.runtime.sendMessage({sound:true}).catch(()=>{});} catch {}},60);},true);
 }
-const sounds=new Map();
-async function sound(id, set=null, mute=null) {
-  const target={tabId:id,allFrames:true};
+const sounds=new Map(), frames=new Map();
+// Without anything asked: looks for the player of this page, in all its frames, then only that frame is spoken to.
+async function sound(id, ask=null) {
+  const target={tabId:id,...(ask && frames.has(id)?{frameIds:[frames.get(id)]}:{allFrames:true})};
   if(!sounds.has(id)) sounds.set(id,null);
   try {
-    if(set===null && mute===null) await chrome.scripting.executeScript({target,func:listenSound});
-    const found=(await chrome.scripting.executeScript({target,world:'MAIN',args:[set,mute],func:playerSound})).map(r=>r.result).filter(Boolean);
-    const now=found.find(r=>r.playing) || found[0] || null;
-    sounds.set(id,now && {volume:now.volume,muted:now.muted});
-  } catch {sounds.set(id,null);}
+    if(!ask) await chrome.scripting.executeScript({target,func:listenSound});
+    const found=(await chrome.scripting.executeScript({target,world:'MAIN',args:[ask||{}],func:playerSound})).filter(r=>r.result);
+    const best=found.find(r=>r.result.playing) || found.find(r=>r.frameId===frames.get(id)) || found[0];
+    if(best) frames.set(id,best.frameId); else frames.delete(id);
+    sounds.set(id,best?{...best.result,at:Date.now()}:null);
+  } catch {sounds.set(id,null); frames.delete(id);}
 }
 async function state() {
   const wins=await browserWindows(), focusedId=lastWindowId;
@@ -102,7 +110,10 @@ async function activate(tab) {
 async function execute(c) {
   // The compositor has already shown the window: only its page is left to change.
   if(c.op==='activate_tab' && c.quick) { lastWindowId=(await chrome.tabs.update(c.id,{active:true})).windowId; return; }
-  if(c.op==='sound') return sound(c.id,c.volume,c.mute);
+  if(c.op==='sound') {
+    const ask=Object.fromEntries(['volume','mute','play','time','step'].filter(k=>c[k]!==undefined && c[k]!==null).map(k=>[k,c[k]]));
+    return sound(c.id,Object.keys(ask).length?ask:null);
+  }
   const wins=await browserWindows(), w=wins.find(w=>w.id===lastWindowId);
   const small=(await chrome.windows.getAll({windowTypes:['popup'],populate:true})).filter(w=>!w.incognito);
   const tabs=wins.concat(small).flatMap(w=>w.tabs||[]), selected=tabs.find(t=>t.id===c.id);
@@ -212,7 +223,7 @@ if(typeof module!=='undefined' && module.exports) {
   chrome.runtime.onMessage.addListener((m,sender)=>{if(sender.id===chrome.runtime.id && m.sound && sounds.has(sender.tab?.id)) sound(sender.tab.id).then(schedule);});
   chrome.tabs.onUpdated.addListener((id,change)=>{if(sounds.has(id) && change.status==='complete') sound(id).then(schedule);if(['status','title','url','favIconUrl','audible','mutedInfo','discarded','pinned'].some(k=>k in change))schedule();});
   for(const event of ['onCreated','onRemoved','onFocusChanged']) chrome.windows[event].addListener(schedule);
-  chrome.tabs.onRemoved.addListener(id=>sounds.delete(id));
+  chrome.tabs.onRemoved.addListener(id=>{sounds.delete(id);frames.delete(id);});
   chrome.windows.onBoundsChanged?.addListener(hideStrip);
   chrome.alarms.create('vanta',{periodInMinutes:0.5});
   chrome.alarms.onAlarm.addListener(loop); chrome.runtime.onStartup.addListener(loop); chrome.runtime.onInstalled.addListener(loop); loop();

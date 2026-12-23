@@ -12,7 +12,9 @@ The bar talks to the compositor over its own socket, so switching windows starts
 
 `service/` is a small Rust program that does everything outside of the drawing: the link with Chrome, the light, the state of the system, the icons of programs that run without a window (left of the battery). `linux/start.sh` builds it the first time; after a change, `cargo build --release --locked` in that folder.
 
-Any tab or window can be put at the bottom of the bar: the window itself, seen through a hole of the bar, so it is used like any other. Its row stays in the list, marked with a small screen. A page moves without reloading into a Chrome window without tabs, the only kind that may be narrow. The volume in the player is the one of the video in its page: for that the extension may run a small function in web pages, only in the page whose player is shown, and it only reads and changes its volume.
+Any tab or window can be put at the bottom of the bar: the window itself, seen through a hole of the bar, so it is used like any other. Its row stays in the list, marked with a small screen. A page moves without reloading into a Chrome window without tabs, the only kind that may be narrow. What plays has its controls under its own row, for each page and each program. For that the extension may run a small function in the web pages that make sound: it reads and changes their volume, plays, pauses and moves, and reads nothing else.
+
+Pages shown together are drawn in the bar as they are on the screen, one cell each.
 
 "Ask Claude" needs an installed Claude Code and sends the question to Anthropic. The phone panel uses KDE Connect when it is installed.
 
