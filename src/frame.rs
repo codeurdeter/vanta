@@ -1,14 +1,22 @@
 //! The shape of a picture shown in a part of the screen, without the black a player or a game leaves around it.
 use std::process::Command;
 
+/// The lines of the bar around the picture may be in the shot: these pixels of each edge are not looked at.
+const RIM: usize = 2;
+
 /// How many lines are black at the start and at the end of each direction: top, bottom, left, right.
 fn black(px: &[u8], w: usize, h: usize) -> Option<[usize; 4]> {
-    let lit = |x: usize, y: usize| px[(y * w + x) * 3..][..3].iter().any(|&c| c > 6);
-    let row = |y: &usize| (0..w).any(|x| lit(x, *y));
-    let col = |x: &usize| (0..h).any(|y| lit(*x, y));
-    let (top, last) = ((0..h).find(row)?, (0..h).rev().find(row)?);
-    let (left, right) = ((0..w).find(col)?, (0..w).rev().find(col)?);
-    Some([top, h - 1 - last, left, w - 1 - right])
+    let lit = |x: usize, y: usize| px[(y * w + x) * 3..][..3].iter().any(|&c| c > 8);
+    if w < 40 || h < 40 {
+        return None;
+    }
+    let (xs, ys) = (RIM..w - RIM, RIM..h - RIM);
+    let row = |y: &usize| xs.clone().any(|x| lit(x, *y));
+    let col = |x: &usize| ys.clone().any(|y| lit(*x, y));
+    let (top, last) = (ys.clone().find(row)?, ys.clone().rev().find(row)?);
+    let (left, right) = (xs.clone().find(col)?, xs.clone().rev().find(col)?);
+    let real = |n: usize| if n <= RIM { 0 } else { n };
+    Some([real(top), real(h - 1 - last), real(left), real(w - 1 - right)])
 }
 
 /// Width for a height of 1. Only when the black is on two opposite sides, as wide on both, and none on the others: a dark
@@ -71,5 +79,9 @@ mod tests {
         assert_eq!(picture(400, 300, 150..250, 140..160), None);
         assert_eq!(picture(400, 300, 0..400, 200..300), None);
         assert_eq!(picture(400, 300, 0..0, 0..0), None);
+        // The line of the bar at the right of the picture.
+        let mut px: Vec<u8> = (0..400 * 300).flat_map(|i| [if (50..250).contains(&(i / 400)) { 200 } else { 0 }; 3]).collect();
+        (0..300).for_each(|y| px[(y * 400 + 399) * 3] = 14);
+        assert_eq!(shape(black(&px, 400, 300).unwrap(), 400, 300), Some(2.0));
     }
 }
