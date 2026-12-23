@@ -186,7 +186,7 @@ ShellRoot {
         locked = pins
         if (!starting) placed = {}
         follow()
-        let mine = all.filter(i => !i.hover && !i.low && (spaces.length < 2 || here(i)))
+        let mine = all.filter(i => !i.hover && (spaces.length < 2 || here(i)))
         const spare = Logic.trailing(mine, gapAt)
         if (spare.length) { order = order.filter(k => !spare.includes(k)); mine = mine.slice(0, -spare.length); all = all.filter(i => !spare.includes(i.key)) }
         mine.forEach((i, n) => i.place = n)
@@ -221,7 +221,7 @@ ShellRoot {
     }
     function removeGap(key) {
         order = order.filter(k => k !== key)
-        const back = gapAt === key ? items.find(i => i.key === recent.find(k => items.some(o => o.key === k))) : null
+        const back = gapAt === key ? lastItem() : null
         if (gapAt === key) gapAt = ""
         back ? open(back) : refresh()
     }
@@ -307,7 +307,7 @@ ShellRoot {
         if (on) { const keys = items.map(i => i.key).filter(k => k !== item.key), last = items.filter(i => i.locked && i.key !== item.key).length; keys.splice(last, 0, item.key); order = keys.concat(order.filter(k => !keys.includes(k))) }
         refresh()
     }
-    function leave() { const now = currentItem(), k = recent.find(k => now && k !== now.key && items.some(i => i.key === k)); if (k) open(items.find(i => i.key === k)) }
+    function leave() { const now = currentItem(), to = now && lastItem(now.key); if (to) open(to) }
     // Once: a page that is still there, or that was just asked for, is not opened again (a second browser that answers
     // in place of the first one made it come back without end).
     property var brought: ({})
@@ -531,8 +531,10 @@ ShellRoot {
         refresh()
     }
     function currentItem() { return items.find(i => i.active) || floats.find(i => i.active) || (lowItem && lowItem.active ? lowItem : undefined) }
+    // The last page seen on the main part of the screen, other than this one.
+    function lastItem(except) { const k = recent.find(k => k !== except && pages.some(i => i.key === k)); return pages.find(i => i.key === k) }
     // The page on screen, or the one behind a floating page.
-    function backItem() { const now = currentItem(); return now && !now.hover && !now.low ? now : items.find(i => i.shown) || items.find(i => i.key === recent.find(k => items.some(o => o.key === k))) }
+    function backItem() { const now = currentItem(); return now && !now.hover && !now.low ? now : items.find(i => i.shown && !i.low) || lastItem() }
     function beside(item) {
         if (item.view !== null) separate(item)
         else join(backItem(), item)
@@ -571,11 +573,11 @@ ShellRoot {
     function change(address, values) { windowsText = ""; windows = windows.map(w => w.address === address ? Object.assign({}, w, values) : w) }
     // box and kept: as remembered from the last session, then it starts put away.
     function floatOut(item, at, box, kept) {
-        if (item && item.low) return lowEnd()
+        if (item && item.low) return lowEnd(at ? () => floatOut(all.find(i => i.key === item.key), at) : null)
         if (!item || item.hover || detaching) return
         // What will be behind: the page on screen, or the previous one when that page itself comes out.
         const now = backItem(), rest = item.view !== null ? items.find(i => i.view === item.view && i.key !== item.key) : null
-        const behind = now && now.key !== item.key ? now : rest || items.find(i => i.key === recent.find(k => k !== item.key && items.some(o => o.key === k))) || items.find(i => i.key !== item.key && i.kind !== "gap")
+        const behind = now && now.key !== item.key ? now : rest || lastItem(item.key) || pages.find(i => i.key !== item.key)
         ownWindow(item, a => {
             const b = Logic.floatBox(room, at, box), back = behind && all.find(i => i.key === behind.key), w = back && windows.find(c => c.address === back.address)
             floatHold.restart(); lastFloat = item.key
@@ -722,8 +724,8 @@ ShellRoot {
     // All the room above the player and the levels.
     readonly property real lowMost: Math.max(60, body.height - sheet.others)
     readonly property real lowTall: Px.at(lowHeight > 1 ? Math.min(lowMost, lowHeight) : Math.min(body.height * .6, lowWide * lowShape))
-    readonly property real lowTop: body.y + bottom.y + lowBlock.y + lowView.y
-    readonly property bool lowOpen: lowDocked && lowBlock.visible && lowView.visible
+    readonly property real lowTop: body.y + bottom.y + lowView.y
+    readonly property bool lowOpen: lowDocked && lowView.visible
     // Where the window goes: a little larger than the hole when the zoom gives fractions, never smaller.
     readonly property var lowBox: ({x: screenOf.x, y: screenOf.y + Math.floor(lowTop), w: Math.ceil(lowWide), h: Math.ceil(lowTop + lowTall) - Math.floor(lowTop)})
     property string lowPlaced: ""
@@ -773,8 +775,8 @@ ShellRoot {
         if (!item || item.kind === "gap" || item.born || item.low || detaching) return
         page = ""; endEdit()
         if (low) return lowEnd(() => lowPut(all.find(i => i.key === item.key), height))
-        const now = backItem(), other = i => i.key !== item.key && i.kind !== "gap"
-        const behind = now && now.key !== item.key ? now : items.find(i => i.key === recent.find(k => items.some(o => o.key === k && other(o)))) || items.find(other)
+        const now = backItem()
+        const behind = now && now.key !== item.key ? now : lastItem(item.key) || pages.find(i => i.key !== item.key)
         const seen = item.shown, was = windows.find(w => w.address === item.address)
         lowShape = was && !Logic.bends(was) ? Math.max(.2, Math.min(2, was.size[1] / Math.max(1, was.size[0]))) : .75
         if (item.kind === "tab") lowTabs[item.id] = true
@@ -790,7 +792,7 @@ ShellRoot {
             else if (seen || fresh) { blank = true; dispatch(['hl.dsp.focus({workspace="emptynm"})']); refresh() }
         }, true)
     }
-    // Back in the list, at the place it had, and on the screen.
+    // Back on the main part of the screen. Its row never left the list.
     function lowEnd(then) {
         const w = lowWin, i = lowItem, tab = i && i.kind === "tab" ? tabs.find(t => t.id === i.id) : null
         low = null; lowHold.restart()
@@ -824,10 +826,10 @@ ShellRoot {
     function orderAt(index) { const at = listed[index], end = listed[listed.length - 1]; return at ? order.indexOf(at.key) : end ? order.indexOf(end.key) + 1 : order.length }
     function dragMove(y, over_) {
         dragY = y; overSpace = over_ || ""
-        overLow = !dragOut && !overSpace && y > list.height
+        overLow = !dragOut && !overSpace && !drag.low && y > list.height
         if (dragOut || overLow) { hold.stop(); overKey = ""; mergeKey = ""; edgeScroll.stop(); return }
         const at = (y + list.contentY) / rowHeight, i = Math.floor(at), over = listed[i]
-        const inside = over && over.key !== drag.key && at - i > .2 && at - i < .8 ? over.key : ""
+        const inside = over && over.key !== drag.key && !over.low && !drag.low && at - i > .2 && at - i < .8 ? over.key : ""
         const vacant = inside && over.kind === "gap"
         if (vacant) { hold.stop(); overKey = ""; mergeKey = inside }
         else if (inside !== overKey || mergeKey !== inside && !hold.running) { overKey = inside; mergeKey = ""; inside ? hold.restart() : hold.stop() }
@@ -1052,7 +1054,7 @@ ShellRoot {
         {id: "lock", group: "power", tile: "Lock", text: "Lock the screen", words: "verrouiller session", glyph: "\uf023", run: () => run(["vanta-lock"])},
         {id: "keys", text: "Keyboard shortcuts", words: "help raccourcis touches", glyph: "\uf11c", on: page === "keys", run: () => show("keys")},
         {id: "clock", text: "Date and time", words: "clock seconds format heure horloge", glyph: "\uf017", run: () => show("clock")},
-        {id: "low", text: lowItem && lowItem.active ? "Back to the list" : "Put this page at the bottom", words: "picture in picture pip mini video player small keep in sight bas image incrustation", glyph: "\uf26c", run: () => lowToggle()},
+        {id: "low", text: lowItem && lowItem.active ? "Open this page large again" : "Put this page at the bottom", words: "picture in picture pip mini video player small keep in sight bas image incrustation", glyph: "\uf26c", run: () => lowToggle()},
         {id: "space", text: "New space", words: "group workspace espace groupe", glyph: "\uf5fd", run: () => newSpace(null)},
         {id: "gather", text: "Gather all tabs", words: "chrome window regrouper", glyph: "\uf066", run: () => send("merge_panes")},
         {id: "suspend", group: "power", tile: "Sleep", text: "Sleep", words: "suspend veille", glyph: "\uf236", power: true},
@@ -1137,20 +1139,20 @@ ShellRoot {
     // Several quick presses continue from the last row asked for, not from the one on screen.
     property string stepped: ""
     readonly property var rows: items
-    readonly property var pages: items.filter(i => i.kind !== "gap")
+    // Those that take the main part of the screen, one after the other.
+    readonly property var pages: items.filter(i => i.kind !== "gap" && !i.low)
     Timer { id: stepping; interval: 400; onTriggered: root.stepped = "" }
     function step(by) {
         const now = backItem(), next = Logic.neighbour(pages, stepped || (now ? now.key : ""), by)
         if (!next) return
         stepped = next.key; stepping.restart(); open(next)
     }
-    function shift(by) { if (lowItem && lowItem.active) return lowEnd(); const now = currentItem(); if (now && !now.hover) rearrange(now, Logic.shifted(rows, now.key, by)) }
+    function shift(by) { const now = currentItem(); if (now && !now.hover) rearrange(now, Logic.shifted(rows, now.key, by)) }
     // To the place shown by its number.
     // An empty place is simply taken, and the old one stays empty.
     function placeAt(index, item) {
-        if (!item && lowItem && lowItem.active) return lowEnd()
         const now = item || currentItem()
-        if (!now || now.hover || now.low) return
+        if (!now || now.hover) return
         if (!rows[index] || rows[index].kind === "gap") return now.view === null ? rearrange(now, Logic.swapped(pad(index), now.key, index)) : undefined
         const keys = rows.map(r => r.key).filter(k => k !== now.key)
         keys.splice(index, 0, now.key); rearrange(now, keys)
@@ -1549,8 +1551,21 @@ ShellRoot {
                         visible: root.expanded
                         anchors { right: parent.right; top: parent.top; bottom: parent.bottom }
                         Glyph { visible: row.modelData.kind === "tab" && (row.modelData.audible || row.modelData.muted); width: 26; height: parent.height; size: 11; glyph: row.modelData.muted ? "\uf6a9" : "\uf028"; onClicked: root.send("mute_tab", {id: row.modelData.id}) }
-                        Glyph { visible: hover.hovered && !row.vacant && !row.modelData.locked && !root.drag && (row.modelData.view !== null || !row.modelData.active); width: 26; height: parent.height; size: 12; on: row.modelData.view !== null; glyph: "\uf0db"; onClicked: root.beside(row.modelData) }
-                        Glyph { visible: hover.hovered && !row.vacant && !row.modelData.locked && !root.drag; width: 26; height: parent.height; size: 12; glyph: "\uf2d2"; onClicked: root.floatOut(row.modelData) }
+                        Glyph { visible: hover.hovered && !row.vacant && !row.modelData.locked && !row.modelData.low && !root.drag && (row.modelData.view !== null || !row.modelData.active); width: 26; height: parent.height; size: 12; on: row.modelData.view !== null; glyph: "\uf0db"; onClicked: root.beside(row.modelData) }
+                        Glyph { visible: hover.hovered && !row.vacant && !row.modelData.locked && !row.modelData.low && !root.drag; width: 26; height: parent.height; size: 12; glyph: "\uf2d2"; onClicked: root.floatOut(row.modelData) }
+                        // Shown at the bottom of the bar: a small screen with that corner filled. A click opens the page large.
+                        MouseArea {
+                            id: sign
+                            visible: !!row.modelData.low; width: 32; height: parent.height
+                            hoverEnabled: true
+                            onClicked: root.lowEnd()
+                            Rectangle {
+                                readonly property color tint: sign.containsMouse || root.lowOpen ? "#ffffff" : "#6b6b75"
+                                x: Px.at((parent.width - width) / 2); y: Px.at((parent.height - height) / 2)
+                                width: Px.at(16); height: Px.at(12); color: "transparent"; border { width: Px.gap; color: tint }
+                                Rectangle { anchors { left: parent.left; bottom: parent.bottom }  width: Px.at(8); height: Px.at(7); color: parent.tint }
+                            }
+                        }
                         // Without pictures the number takes the place of the cross.
                         Text { visible: !root.pictured && root.numbers && row.modelData.place < 9 && !row.vacant; width: 32; height: parent.height; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; text: row.modelData.place + 1; color: "#ffffff"; font { pixelSize: 14; weight: Font.Bold } }
                         Glyph { visible: !row.modelData.locked && (!row.vacant || hover.hovered) && !(root.numbers && !root.pictured && row.modelData.place < 9); width: 32; height: parent.height; size: 13; idle: hover.hovered ? "#c4c4cc" : "#55555e"; glyph: "\uf00d"; onClicked: root.close(row.modelData) }
@@ -1661,7 +1676,7 @@ ShellRoot {
                 id: sheet
                 visible: root.expanded && root.page !== ""
                 // The page at the bottom leaves its place when there is not enough of it.
-                readonly property real others: foot.height + levels.height + (player.visible ? player.height + Px.gap : 0) + (zone.visible ? zone.height + Px.gap : 0) + (undo.visible ? undo.height + Px.gap : 0) + (cards.visible ? cards.height + Px.gap : 0) + (root.lowItem ? root.rowHeight : 0) + Px.gap * 4
+                readonly property real others: foot.height + levels.height + (player.visible ? player.height + Px.gap : 0) + (zone.visible ? zone.height + Px.gap : 0) + (undo.visible ? undo.height + Px.gap : 0) + (cards.visible ? cards.height + Px.gap : 0) + Px.gap * 4
                 readonly property real most: Px.at(Math.min(panel.height * .76, body.height - others))
                 readonly property real wanted: sheetPage.item ? sheetPage.item.implicitHeight : 0
                 height: Px.at(Math.min(wanted, most))
@@ -1814,37 +1829,23 @@ ShellRoot {
             }
             // Where a row is dropped to put its page below.
             Rectangle {
-                visible: !!root.drag && root.expanded; height: Px.at(64); color: root.overLow ? "#3a3a42" : "#1c1c21"
+                visible: !!root.drag && !root.drag.low && root.expanded; height: Px.at(64); color: root.overLow ? "#3a3a42" : "#1c1c21"
                 Text { anchors.centerIn: parent; text: "Put it here"; color: root.overLow ? "#ffffff" : "#a5a5ae"; font.pixelSize: 13 }
             }
-            // The page put at the bottom: its name, then the window itself.
-            Stack {
-                id: lowBlock
-                visible: root.expanded && !!root.lowItem
-                FloatRow {
-                    id: lowRow
-                    height: root.rowHeight - Px.gap; low: true
-                    item: root.lowItem || ({title: "", shown: false, active: false}); pictured: root.pictured
-                    picture: !root.lowItem ? "" : root.lowItem.kind === "tab" ? root.favicon(root.lowItem.icon) : root.iconFor(root.lowItem.app)
-                    onToggled: root.open(root.lowItem)
-                    onSettled: root.lowEnd()
-                    onClosed: root.close(root.lowItem)
-                    onMenu: root.openMenu(root.lowItem, lowRow)
-                    // Its upper edge makes the page higher or lower.
-                    Sash {
-                        vertical: false; height: 6; width: parent.width
-                        property real from: 0
-                        property real tall: 0
-                        onPressed: mouse => { from = mapToItem(null, 0, mouse.y).y; tall = root.lowTall }
-                        onPositionChanged: mouse => { if (pressed) root.lowHeight = Math.max(60, Math.min(root.lowMost, tall + from - mapToItem(null, 0, mouse.y).y)) }
-                        onReleased: root.refresh()
-                    }
-                }
-                // The hole. It closes for a panel or for the choices when they need the room: the window stays under.
-                Item {
-                    id: lowView
-                    visible: root.lowDocked && (root.choosing ? body.height - sheet.others - height > 240 : root.page === "" || sheet.wanted <= sheet.most - height - Px.gap * 2)
-                    height: root.lowTall
+            // The page put at the bottom: the window itself, nothing around it. Its row in the list has its name.
+            // The hole closes for a panel or for the choices when they need the room: the window stays under.
+            Item {
+                id: lowView
+                visible: root.expanded && root.lowDocked && (root.choosing ? body.height - sheet.others - height > 240 : root.page === "" || sheet.wanted <= sheet.most - height - Px.gap * 2)
+                height: root.lowTall
+                // Its upper edge makes it higher or lower. It lies just above the window, which keeps all its clicks.
+                Sash {
+                    vertical: false; y: -height; height: 6; width: parent.width
+                    property real from: 0
+                    property real tall: 0
+                    onPressed: mouse => { from = mapToItem(null, 0, mouse.y).y; tall = root.lowTall }
+                    onPositionChanged: mouse => { if (pressed) root.lowHeight = Math.max(60, Math.min(root.lowMost, tall + from - mapToItem(null, 0, mouse.y).y)) }
+                    onReleased: root.refresh()
                 }
             }
             Loader {
@@ -2108,7 +2109,7 @@ ShellRoot {
         if (i.actions) return i.actions
         if (i.space) return [["Rename", () => renameSpace(i.space)], ["New space", () => newSpace(null)], ["Remove, keep its pages", () => removeSpace(i.space)]]
         if (i.born) return [["Close", () => close(i)]]
-        if (i.low) return [].concat([["Back to the list", () => lowEnd()], [i.locked ? "Unpin" : "Pin", () => setPin(i, !i.locked)]], i.locked ? [] : [["Close", () => close(i)]])
+        if (i.low) return [].concat([["Open it large", () => lowEnd()], [i.locked ? "Unpin" : "Pin", () => setPin(i, !i.locked)]], i.locked ? [] : [["Close", () => close(i)]])
         if (i.hover) return [["Back to the list", () => floatBack(i)], ["Beside the page behind", () => floatBack(i, true)], ["Put at the bottom", () => lowPut(i)]].concat(i.locked ? [["Unpin", () => setPin(i, false)]] : [["Close", () => close(i)]])
         const side = i.view !== null ? [["Separate", () => separate(i)]] : i.active ? [] : [["Side by side", () => beside(i)]]
         side.push(["Float above", () => floatOut(i)], ["Put at the bottom", () => lowPut(i)])
