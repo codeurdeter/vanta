@@ -27,7 +27,7 @@ Item {
             model: [75, 100, 125, 150, 175, 200, 225]
             Rectangle { required property int modelData; x: Math.round(bar.at(modelData)); width: 1; height: modelData === 100 ? 26 : modelData % 50 ? 5 : 9; anchors.bottom: parent.bottom; color: modelData === 100 ? "#8b8b94" : "#4a4a53" }
         }
-        Rectangle { x: Math.max(0, Math.min(parent.width - 3, Math.round(bar.at(bar.wanted)) - 1)); width: 3; height: parent.height; color: "#22c55e" }
+        Rectangle { x: Math.max(0, Math.min(parent.width - 3, Math.round(bar.at(bar.wanted)) - 1)); width: 3; height: parent.height; color: "#ffffff" }
     }
     Repeater {
         model: [50, 100, 150, 200, 250]

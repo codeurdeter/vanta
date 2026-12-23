@@ -28,7 +28,7 @@ MouseArea {
     Rectangle { color: "#141418"; anchors.fill: parent }
     Rectangle { color: area.containsMouse || area.pressed ? "#33333c" : area.fill; x: area.inset; height: parent.height; width: (parent.width - area.inset) * Math.max(0, Math.min(1, (area.shown - area.from) / (area.to - area.from))) }
     Text {
-        width: area.inset; height: parent.height; text: area.glyph; color: area.off ? "#f87171" : "#c4c4cc"
+        width: area.inset; height: parent.height; text: area.glyph; color: area.off ? "#55555e" : "#c4c4cc"
         horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
         font { family: "Font Awesome 6 Free"; styleName: "Solid"; weight: Font.Black; pixelSize: 12 }
     }

@@ -51,7 +51,7 @@ ShellRoot {
     readonly property int rowHeight: 28
     readonly property color ink: "#ededf0"
     readonly property color dim: "#8b8b94"
-    readonly property color accent: "#22c55e"
+    readonly property color accent: "#ffffff"
     readonly property color raised: "#101014"
     readonly property var focused: Logic.focusedClient(windows)
     readonly property var activeTab: focused ? tabs.find(t => t.paneActive && chromeMap[t.windowId] === focused.address) : undefined
@@ -576,7 +576,7 @@ onPageChanged: if (page === "keys") hypr.ask("j/binds", text => { try { shortcut
         property color hintColor: "#6b6b75"
         leftPadding: 8; rightPadding: 8; clip: true
         height: 28; verticalAlignment: TextInput.AlignVCenter
-        color: root.ink; font.pixelSize: 12; selectByMouse: true; selectionColor: "#2f5f42"
+        color: root.ink; font.pixelSize: 12; selectByMouse: true; selectionColor: "#4a4a53"
         Rectangle { anchors.fill: parent; z: -1; color: "#141418" }
         Text { visible: !parent.text && !parent.activeFocus || !parent.text && parent.hint !== ""; anchors.fill: parent; leftPadding: 8; verticalAlignment: Text.AlignVCenter; text: parent.hint; color: parent.hintColor; font.pixelSize: 12; elide: Text.ElideRight }
     }
@@ -651,7 +651,7 @@ onPageChanged: if (page === "keys") hypr.ask("j/binds", text => { try { shortcut
                         acceptedButtons: Qt.LeftButton | Qt.RightButton
                         onContainsMouseChanged: containsMouse ? Tip.show(modelData.name, pin) : Tip.hide(pin)
                         onClicked: mouse => mouse.button === Qt.RightButton ? root.openMenu({pin: modelData}, pin) : root.openPin(modelData)
-                        Image { id: pinImage; anchors.centerIn: parent; width: 16; height: 16; sourceSize: Qt.size(32, 32); source: root.favicon(pin.tab && pin.tab.favIconUrl) || root.favicon(pin.modelData.icon); opacity: pin.on || pin.containsMouse ? 1 : pin.tab ? .85 : .4 }
+                        Icon { id: pinImage; anchors.centerIn: parent; width: 16; height: 16; sourceSize: Qt.size(32, 32); source: root.favicon(pin.tab && pin.tab.favIconUrl) || root.favicon(pin.modelData.icon); opacity: pin.on || pin.containsMouse ? 1 : pin.tab ? .85 : .4 }
                         Text { anchors.centerIn: parent; visible: pinImage.status !== Image.Ready; text: "\uf0ac"; color: pin.on || pin.containsMouse ? root.ink : root.dim; font { family: "Font Awesome 6 Free"; styleName: "Solid"; weight: Font.Black; pixelSize: 13 } }
                         Rectangle { visible: pin.on; width: parent.width; height: 2; anchors.bottom: parent.bottom; color: root.accent }
                     }
@@ -700,10 +700,10 @@ onPageChanged: if (page === "keys") hypr.ask("j/binds", text => { try { shortcut
                     onCanceled: root.cancelDrag()
                     HoverHandler { id: hover }
                     // What is on screen: green edge. Shown together: one continuous edge.
-                    Rectangle { width: 2; height: parent.height; color: row.modelData.active ? root.accent : "#3f6b50"; visible: row.modelData.shown }
+                    Rectangle { width: 2; height: parent.height; color: row.modelData.active ? root.accent : "#55555e"; visible: row.modelData.shown }
                     Rectangle { width: 2; height: parent.height; color: "#3a3a42"; visible: row.modelData.block !== "" && !row.modelData.shown }
                     // Filling line while a row is held over another one, then ready to merge.
-                    Rectangle { anchors.fill: parent; color: "#1c3526"; visible: row.merging; z: -1 }
+                    Rectangle { anchors.fill: parent; color: "#33333c"; visible: row.merging; z: -1 }
                     Rectangle {
                         height: 2; anchors.bottom: parent.bottom; color: root.accent
                         visible: root.overKey === row.modelData.key
@@ -711,7 +711,7 @@ onPageChanged: if (page === "keys") hypr.ask("j/binds", text => { try { shortcut
                         onVisibleChanged: if (visible) fill.restart(); else { fill.stop(); width = 0 }
                         NumberAnimation on width { id: fill; running: false; from: 0; to: row.width; duration: 500 }
                     }
-                    Image { id: face; x: 8; width: 16; height: 16; anchors.verticalCenter: parent.verticalCenter; sourceSize: Qt.size(32, 32); source: row.picture; asynchronous: true; opacity: row.modelData.discarded ? .4 : 1 }
+                    Icon { id: face; x: 8; width: 16; height: 16; anchors.verticalCenter: parent.verticalCenter; sourceSize: Qt.size(32, 32); source: row.picture; asynchronous: true; opacity: row.modelData.discarded ? .4 : 1 }
                     Text {
                         visible: face.status !== Image.Ready
                         x: 8; width: 16; height: parent.height
@@ -773,7 +773,7 @@ onPageChanged: if (page === "keys") hypr.ask("j/binds", text => { try { shortcut
                     value: item ? "open" : ready === null ? "" : ready ? "ready" : "stopped"
                     implicitHeight: thumb.visible ? 60 : 28; reserve: modelData.kind === "clip" ? 24 : 0
                     onClicked: root.choose(modelData)
-                    Image { id: thumb; visible: !!row.modelData.clip && !!row.modelData.clip.image; x: 8; y: 3; width: parent.width - 40; height: 54; fillMode: Image.PreserveAspectFit; horizontalAlignment: Image.AlignLeft; sourceSize.height: 108; asynchronous: true; source: visible ? "file://" + row.modelData.clip.image : "" }
+                    Icon { id: thumb; visible: !!row.modelData.clip && !!row.modelData.clip.image; x: 8; y: 3; width: parent.width - 40; height: 54; fillMode: Image.PreserveAspectFit; horizontalAlignment: Image.AlignLeft; sourceSize.height: 108; asynchronous: true; source: visible ? "file://" + row.modelData.clip.image : "" }
                     Glyph { visible: row.modelData.kind === "clip"; anchors { right: parent.right; verticalCenter: parent.verticalCenter } implicitWidth: 26; size: 10; glyph: "\uf00d"; idle: "#55555e"; onClicked: root.clipForget(row.modelData.clip) }
                     Rectangle { z: -1; anchors.fill: parent; visible: row.index === root.choice; color: "#1b1b20"; Rectangle { width: 2; height: parent.height; color: root.accent } }
                 }
@@ -840,7 +840,7 @@ onPageChanged: if (page === "keys") hypr.ask("j/binds", text => { try { shortcut
                         Layout.fillWidth: true; spacing: 0
                         Line { Layout.fillWidth: true; glyph: "\uf0ac"; text: "Chrome"; on: root.online; value: root.online ? "ready" : "start"; onClicked: if (!root.online) root.startChrome("") }
                         Line { visible: root.personal; Layout.fillWidth: true; glyph: "\uf120"; text: "Terminal"; on: root.terminalReady; value: root.terminalReady ? "ready" : "start"; onClicked: if (!root.terminalReady) { terminalPoll.restart = true; terminalPoll.running = true } }
-                        Level { Layout.fillWidth: true; glyph: "\uf186"; unit: " K"; from: 2000; to: 6500; value: root.kelvin; fill: "#3a2d1c"; onTapped: root.night(root.kelvin === 6500 ? 3000 : 6500); onSettled: v => root.night(v > 6400 ? 6500 : Math.round(v / 100) * 100) }
+                        Level { Layout.fillWidth: true; glyph: "\uf186"; unit: " K"; from: 2000; to: 6500; value: root.kelvin; onTapped: root.night(root.kelvin === 6500 ? 3000 : 6500); onSettled: v => root.night(v > 6400 ? 6500 : Math.round(v / 100) * 100) }
                         Repeater { model: root.actions.filter(a => !a.tile); delegate: Line { required property var modelData; Layout.fillWidth: true; glyph: modelData.glyph; text: modelData.text; onClicked: root.act(modelData) } }
                         Field { id: groupName; Layout.fillWidth: true; Layout.preferredHeight: 28; hint: "Save open pages as…"; onActiveFocusChanged: root.editing = activeFocus; onAccepted: { if (text.trim()) root.setting("save_workspace", {name: text}); text = ""; focus = false } Keys.onEscapePressed: { text = ""; focus = false } }
                         Repeater {
@@ -914,11 +914,11 @@ onPageChanged: if (page === "keys") hypr.ask("j/binds", text => { try { shortcut
             RowLayout {
                 visible: root.expanded && root.personal
                 Layout.fillWidth: true; spacing: 1
-                Level { visible: root.brightness >= 0; Layout.fillWidth: true; Layout.preferredWidth: 1; implicitHeight: 26; glyph: "\uf185"; from: 5; value: Math.max(5, root.brightness); onPicked: v => root.run(["brightnessctl", "-q", "-c", "backlight", "set", v + "%"]) }
+                Level { visible: root.brightness >= 0; Layout.fillWidth: true; Layout.preferredWidth: 1; implicitHeight: 26; glyph: root.kelvin === 6500 ? "\uf185" : "\uf186"; onTapped: root.night(root.kelvin === 6500 ? 3000 : 6500); from: 5; value: Math.max(5, root.brightness); onPicked: v => root.run(["brightnessctl", "-q", "-c", "backlight", "set", v + "%"]) }
                 Level {
                     readonly property var audio: root.sink ? root.sink.audio : null
                     visible: !!audio; Layout.fillWidth: true; Layout.preferredWidth: 1; implicitHeight: 26
-                    glyph: audio && audio.muted ? "\uf6a9" : "\uf028"; off: !!audio && audio.muted; value: audio ? audio.volume * 100 : 0
+                    glyph: audio && audio.muted ? "\uf026" : "\uf028"; off: !!audio && audio.muted; value: audio ? audio.volume * 100 : 0
                     onTapped: audio.muted = !audio.muted
                     onPicked: v => { audio.muted = false; audio.volume = v / 100 }
                 }
@@ -955,7 +955,7 @@ onPageChanged: if (page === "keys") hypr.ask("j/binds", text => { try { shortcut
             // Date, state and tools: one line, or two when the date is long
             GridLayout {
                 id: foot
-                readonly property int tools: 3 + (bell.visible ? 1 : 0) + (root.personal ? 1 : 0)
+                readonly property int tools: 2 + (moon.visible ? 1 : 0) + (bell.visible ? 1 : 0) + (root.personal ? 1 : 0)
                 readonly property bool tall: root.expanded && dateText.implicitWidth + (charge.visible ? charge.contentWidth + 10 : 0) + 26 * tools > root.barWidth
                 Layout.fillWidth: true
                 // On two lines the tools share the whole width.
@@ -970,7 +970,7 @@ onPageChanged: if (page === "keys") hypr.ask("j/binds", text => { try { shortcut
                     color: dateHit.containsMouse || root.clockOpen ? "#ffffff" : root.ink; font { pixelSize: root.expanded ? 12 : 10; features: ({tnum: 1}) }
                     MouseArea { id: dateHit; anchors.fill: parent; hoverEnabled: true; onContainsMouseChanged: containsMouse && !root.expanded ? Tip.show(root.clockText, dateHit) : Tip.hide(dateHit); onClicked: { if (!root.expanded) { root.expanded = true; root.clockOpen = true } else root.clockOpen = !root.clockOpen } }
                 }
-                Text { id: charge; visible: root.hasBattery; Layout.preferredHeight: root.expanded ? 24 : 18; Layout.fillWidth: !root.expanded || foot.tall; leftPadding: root.expanded ? 10 : 0; rightPadding: foot.tall ? 8 : 0; horizontalAlignment: foot.tall ? Text.AlignRight : Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; text: root.hasBattery ? Math.round(root.battery.percentage * 100) + (root.expanded ? " %" : "") : ""; color: root.hasBattery && UPower.onBattery && root.battery.percentage < .15 ? "#f87171" : root.dim; font.pixelSize: root.expanded ? 12 : 10 }
+                Text { id: charge; visible: root.hasBattery; Layout.preferredHeight: root.expanded ? 24 : 18; Layout.fillWidth: !root.expanded || foot.tall; leftPadding: root.expanded ? 10 : 0; rightPadding: foot.tall ? 8 : 0; horizontalAlignment: foot.tall ? Text.AlignRight : Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; text: root.hasBattery ? Math.round(root.battery.percentage * 100) + (root.expanded ? " %" : "") : ""; color: root.hasBattery && UPower.onBattery && root.battery.percentage < .15 ? "#ffffff" : root.dim; font.pixelSize: root.expanded ? 12 : 10 }
                 Item { visible: root.expanded && !foot.tall; Layout.fillWidth: true; Layout.columnSpan: root.hasBattery ? 1 : 2; implicitHeight: 26 }
                 Glyph {
                     id: bell
@@ -979,7 +979,8 @@ onPageChanged: if (page === "keys") hypr.ask("j/binds", text => { try { shortcut
                     glyph: root.quiet ? "\uf1f6" : "\uf0f3"; badge: root.notes.length || ""; tip: "Notifications"; on: root.page === "notes"; onClicked: root.show("notes")
                 }
                 Glyph { visible: root.expanded && root.personal; Layout.fillWidth: foot.tall; implicitWidth: 26; glyph: "\uf0ea"; tip: "Clipboard"; on: root.clipping; onClicked: root.clipOpen() }
-                Glyph { Layout.fillWidth: !root.expanded || foot.tall; implicitWidth: 26; glyph: "\uf186"; tip: "Night light"; on: root.kelvin !== 6500; onClicked: root.night(root.kelvin === 6500 ? 3000 : 6500) }
+                // Unfolded, the brightness icon is the switch.
+                Glyph { id: moon; visible: !root.expanded || !root.personal || root.brightness < 0; Layout.fillWidth: !root.expanded || foot.tall; implicitWidth: 26; glyph: "\uf186"; tip: "Night light"; on: root.kelvin !== 6500; onClicked: root.night(root.kelvin === 6500 ? 3000 : 6500) }
                 Glyph { Layout.fillWidth: !root.expanded || foot.tall; implicitWidth: 26; glyph: root.drawer && root.expanded ? "\uf078" : "\uf077"; tip: "Settings"; on: root.drawer && root.expanded; onClicked: root.toggleDrawer() }
                 Glyph { Layout.fillWidth: !root.expanded || foot.tall; implicitWidth: 26; glyph: root.expanded ? "\uf100" : "\uf101"; tip: root.expanded ? "Fold the bar" : "Unfold the bar"; onClicked: root.toggle() }
             }

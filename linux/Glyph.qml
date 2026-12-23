@@ -18,7 +18,7 @@ MouseArea {
         anchors.centerIn: parent
         text: area.glyph
         font { family: "Font Awesome 6 Free"; styleName: "Solid"; weight: Font.Black; pixelSize: area.size }
-        color: !area.enabled ? "#34343b" : area.on ? "#22c55e" : area.containsMouse ? "#ffffff" : area.idle
+        color: !area.enabled ? "#34343b" : area.on ? "#ffffff" : area.containsMouse ? "#d4d4da" : area.idle
     }
-    Text { visible: area.badge !== ""; x: parent.width / 2 + 5; y: parent.height / 2 - 12; text: area.badge; color: "#22c55e"; font { pixelSize: 9; weight: Font.Bold } }
+    Text { visible: area.badge !== ""; x: parent.width / 2 + 5; y: parent.height / 2 - 12; text: area.badge; color: "#ffffff"; font { pixelSize: 9; weight: Font.Bold } }
 }

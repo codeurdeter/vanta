@@ -14,8 +14,8 @@ MouseArea {
     hoverEnabled: true
     onClicked: opened()
     Rectangle { anchors.fill: parent; color: "#17171c" }
-    Rectangle { width: 2; height: parent.height; color: note.entry && note.entry.urgency === 2 ? "#f87171" : "#22c55e" }
-    Image { id: icon; x: 8; y: 7; width: 16; height: 16; sourceSize: Qt.size(32, 32); fillMode: Image.PreserveAspectCrop; source: note.picture; visible: status === Image.Ready; asynchronous: true }
+    Rectangle { width: 2; height: parent.height; color: note.entry && note.entry.urgency === 2 ? "#ffffff" : "#55555e" }
+    Icon { id: icon; x: 8; y: 7; width: 16; height: 16; sourceSize: Qt.size(32, 32); fillMode: Image.PreserveAspectCrop; source: note.picture; visible: status === Image.Ready; asynchronous: true }
     Column {
         id: words
         anchors { left: parent.left; right: parent.right; top: parent.top; leftMargin: icon.visible ? 30 : 10; rightMargin: 6; topMargin: 6 }
@@ -28,7 +28,7 @@ MouseArea {
                 model: note.extra
                 Text {
                     required property var modelData
-                    text: modelData.text; textFormat: Text.PlainText; height: 20; verticalAlignment: Text.AlignVCenter; font.pixelSize: 11; color: hit.containsMouse ? "#ffffff" : "#22c55e"
+                    text: modelData.text; textFormat: Text.PlainText; height: 20; verticalAlignment: Text.AlignVCenter; font.pixelSize: 11; color: hit.containsMouse ? "#ffffff" : "#d4d4da"
                     MouseArea { id: hit; anchors.fill: parent; hoverEnabled: true; onClicked: parent.modelData.invoke() }
                 }
             }
