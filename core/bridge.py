@@ -11,6 +11,7 @@ class Bridge:
         self.settings=Settings(settings_path); self.revision=0
         # The compositor hides Chrome's own tab strip through client-only fullscreen.
         self.keep_fullscreen=os.environ.get('VANTA_KEEP_FULLSCREEN')=='1'
+        self.browser=None
         self.tabs=[]; self.last=0; self.initialized=False; self.cv=threading.Condition(); self.commands=collections.deque(maxlen=64)
     def queue(self, op, **args):
         with self.cv:
@@ -41,7 +42,7 @@ class Bridge:
                             bridge.cv.wait_for(lambda:bridge.revision!=since,timeout=10)
                         tabs,online=bridge.snapshot()
                         result=dict(tabs=[t for t in tabs if not t.get('popup')],popups=[t for t in tabs if t.get('popup')],online=online)
-                        if path=='/ui/events': result.update(revision=bridge.revision,settings=bridge.settings.data)
+                        if path=='/ui/events': result.update(revision=bridge.revision,settings=bridge.settings.data,extension=bridge.eid)
                         data=json.dumps(result).encode()
                     return self.reply(200,data)
                 if path=='/health': return self.reply(200,b'{"ready":true}')
@@ -68,8 +69,9 @@ class Bridge:
                                 body={'panes':workspace['panes']}
                             bridge.queue(op,**body)
                             return self.reply(200,b'{}')
-                        if op not in {'activate_tab','close_tab','create_tab','navigate_active','go_back','go_forward','reload','focus_or_open_pinned','focus_browser','new_pane','split_tab','merge_panes','duplicate_tab','mute_tab','discard_tab','undo_close','open_pin','pin_native','move_tab','watch_video'}: return self.reply(400)
-                        if op in {'watch_video','activate_tab','close_tab','split_tab','duplicate_tab','mute_tab','discard_tab','pin_native','move_tab'} and type(body.get('id')) is not int: return self.reply(400)
+                        if op not in {'activate_tab','close_tab','create_tab','navigate_active','go_back','go_forward','reload','focus_or_open_pinned','focus_browser','new_pane','split_tab','merge_panes','duplicate_tab','mute_tab','discard_tab','undo_close','open_pin','pin_native','move_tab','sound'}: return self.reply(400)
+                        if op in {'sound','activate_tab','close_tab','split_tab','duplicate_tab','mute_tab','discard_tab','pin_native','move_tab'} and type(body.get('id')) is not int: return self.reply(400)
+                        if op=='sound' and not (body.get('volume') is None or type(body['volume']) is int and 0<=body['volume']<=100) or type(body.get('mute',True)) is not bool: return self.reply(400)
                         if op=='move_tab' and (type(body.get('index')) is not int or body['index']<0): return self.reply(400)
                         if 'windowId' in body and type(body['windowId']) is not int: return self.reply(400)
                         if 'url' in body and not (web_url(body['url']) or (isinstance(body['url'],str) and body['url'].startswith('chrome://'))): return self.reply(400)
@@ -79,6 +81,11 @@ class Bridge:
                     except OSError: return self.reply(500)
                     return self.reply(200,b'{}')
                 if not self.valid_host() or self.headers.get('Origin')!='chrome-extension://'+bridge.eid or self.headers.get('X-Vanta-Bridge')!=bridge.eid: return self.reply(403)
+                # The first browser stays the one of the sidebar as long as it answers.
+                who=self.headers.get('X-Vanta-Browser','')[:64]
+                with bridge.cv:
+                    if who!=bridge.browser and bridge.last and time.monotonic()-bridge.last<12: return self.reply(409)
+                    bridge.browser=who
                 try:
                     n=int(self.headers.get('Content-Length','0'))
                     if not 0<n<=2_000_000: return self.reply(413)

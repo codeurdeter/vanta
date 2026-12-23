@@ -163,6 +163,13 @@ test('remembered rows are found again by identity, then by page', () => {
   // Undoing a close never takes a page that was already there.
   assert.deepEqual(plain(L.recall([rows[0]],[t('t8','a')],{t8:true})).found,{});
 });
+test('a window that places itself under the bar comes out of it', () => {
+  const area={x:711,y:0,w:1209,h:1080};
+  assert.equal(L.aside(area,960,[720,100],[738,468]),null);
+  assert.deepEqual(plain(L.aside(area,960,[591,253],[738,468])),{x:947,y:253,w:738,h:468});
+  assert.deepEqual(plain(L.aside(area,960,[300,40],[500,300])),{x:711,y:40,w:500,h:300});
+  assert.deepEqual(plain(L.aside(area,960,[0,0],[1920,1080])),{x:711,y:0,w:1209,h:1080});
+});
 test('views and their width are remembered', () => {
   const clients=[{...foot('0x1',5,0,240),size:[600,800]},{...foot('0x2',5,1,840),size:[200,800]},{...foot('0x3',6,2,240),size:[800,800],floating:true}];
   const items=L.buildItems([],clients,{},[]), rows=plain(L.snapshot(items,{w0x1:'dev'},clients));
@@ -194,7 +201,7 @@ test('a floating page always stays within reach', () => {
   const area={x:240,y:0,w:1296,h:864};
   assert.deepEqual(plain(L.floatBox(area)),{x:564,y:164,w:648,h:536});
   assert.equal(L.floatBox(area,{x:1536,y:900}).y,824);
-  assert.deepEqual(plain(L.keepInside(area,-5000,-50,600,400)),{x:-280,y:8,w:600,h:400});
+  assert.deepEqual(plain(L.keepInside(area,-5000,-50,600,400)),{x:240,y:8,w:600,h:400});
 });
 test('levels move by steps and reach the lowest value', () => {
   assert.deepEqual([[7,1],[7,-1],[5,-1],[10,1],[10,-1],[1,1],[100,1]].map(([v,by]) => L.stepped(v,by,5)),[10,5,0,15,5,5,105]);
@@ -243,24 +250,24 @@ test('a floating page is resized from any corner, the opposite one stays', () =>
   assert.equal(L.within({at:[500,200],size:[600,400]},495,300,10),true); assert.equal(L.within({at:[500,200],size:[600,400]},480,300,10),false);
 });
 test('a page at the bottom of the bar: mapped like the others, remembered, never adopted as a dialog', () => {
-  const low={...chrome('0xb','Film',-97,1),floating:true,tags:['low'],size:[512,384]}, main={...chrome('0xa','Mail',1,0),size:[1300,860]};
+  const low={...chrome('0xb','Film',1,1),floating:true,pinned:true,tags:['low'],size:[512,384]}, main={...chrome('0xa','Mail',1,0),size:[1300,860]};
   const tabs=[{id:1,windowId:10,title:'Mail',url:'https://m',paneActive:true,index:0},{id:2,windowId:20,title:'Film',url:'https://f',paneActive:true,index:0}];
   const map=L.mapWindows(tabs,[main,low],{});
   assert.equal(map[20],'0xb'); assert.equal(L.arrivals([main,low]).length,0);
   const items=L.buildItems(tabs,[main,low],map,[]); items.find(i=>i.id===2).low=120;
-  assert.equal(items.find(i=>i.id===2).shown,false);
+  assert.equal(items.find(i=>i.id===2).shown,true); assert.equal(items.find(i=>i.id===1).view,null);
+  // On the screen whatever the view.
+  assert.equal(L.buildItems(tabs,[{...main,workspace:{id:4}},low],map,[]).find(i=>i.id===2).shown,true);
   assert.equal(plain(L.snapshot(items,{},[main,low])).find(r=>r.url==='https://f').low,120);
   // Text follows the width; a game or a player only gets smaller.
   assert.equal(L.bends(low),true); assert.equal(L.bends(foot('0xc',1,2)),true); assert.equal(L.bends({class:'mpv'}),false); assert.equal(L.bends({class:'hearthstone.exe',xwayland:true}),false);
 });
-test('the video of a page alone: its place in the window, nothing when it is out of sight', () => {
-  assert.deepEqual(plain(L.videoPart({x:60,y:120,w:800,h:450,iw:1280,ih:800},[1280,800])),{x:.046875,y:.15,w:.625,h:.5625});
-  // Page zoomed twice, under a title bar of 40.
-  assert.deepEqual(plain(L.videoPart({x:0,y:0,w:640,h:360,iw:640,ih:400},[1280,840])),{x:0,y:40/840,w:1,h:720/840});
-  assert.equal(L.videoPart({x:0,y:-400,w:800,h:450,iw:1280,ih:800},[1280,800]),null);
-  assert.equal(L.videoPart(null,[1280,800]),null); assert.equal(L.videoPart({x:0,y:0,w:9,h:9,iw:0,ih:0},[1280,800]),null);
-});
 test('time of a player, and short lines two by two', () => {
   assert.equal(L.clock(0),'0:00'); assert.equal(L.clock(75.9),'1:15'); assert.equal(L.clock(3725),'1:02:05'); assert.equal(L.clock(NaN),'0:00');
   assert.deepEqual(plain(L.paired(['a','b','LONG','c'],v=>v.length>1)),[['a','b'],['LONG'],['c']]);
+});
+test('a window without tabs made by our own extension is a page of Chrome, the ones of others are not', () => {
+  const w={...chrome('0xb','x',1,0),class:'chrome-abcdef-Default',title:'Film'};
+  assert.equal(L.isChrome(w),false); L.setOwn('abcdef'); assert.equal(L.isChrome(w),true); assert.equal(L.isChrome({...w,class:'chrome-other-Default'}),false);
+  assert.equal(L.mapWindows([{id:2,windowId:20,title:'Film',paneActive:true}],[w],{})[20],'0xb'); L.setOwn('');
 });

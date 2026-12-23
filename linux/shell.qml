@@ -115,7 +115,9 @@ ShellRoot {
         const e = DesktopEntries.heuristicLookup(name)
         return Quickshell.iconPath(e && e.icon || name, "application-x-executable")
     }
-    function run(args) { Quickshell.execDetached(["env", "-u", "VANTA_UI_TOKEN"].concat(args)) }
+    // The bar has a higher priority than the programs it opens.
+    readonly property var plain: Quickshell.env("VANTA_NICE") ? ["nice", "-n", Quickshell.env("VANTA_NICE")] : []
+    function run(args) { Quickshell.execDetached(plain.concat(["env", "-u", "VANTA_UI_TOKEN", "-u", "VANTA_NICE"], args)) }
     // Chrome and the terminal stay loaded in the background, so opening them is immediate.
     property bool terminalReady: false
     function service(id) { return id === "google-chrome" ? online : id === "foot" ? terminalReady : null }
@@ -126,7 +128,8 @@ ShellRoot {
         page = ""; endEdit()
         if (e.id === "foot") terminal([])
         else if (e.runInTerminal) terminal(e.command)
-        else run(e.command)
+        // Among the applications, not in the session of the desktop, which comes first on the processor.
+        else run((personal ? ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--slice=app.slice", "--"] : []).concat(e.command))
     }
     // A new page, with the keyboard still in the field to type its address.
     function newPage() {
@@ -177,7 +180,7 @@ ShellRoot {
         const homes = {}, seen = {}
         for (const i of next) { homes[i.key] = home(placed[i.key] && known[i.key] === undefined ? placed[i.key].home : homeOf[i.key]); if (!starting || placed[i.key]) seen[i.key] = true }
         if (!starting && online) for (const i of all) if (i.kind === "tab" && homes[i.key] === undefined) pageClosed(i)
-        if (blank) for (const i of next) i.active = i.shown = false
+        if (blank) for (const i of next) if (!i.low) i.active = i.shown = false
         homeOf = homes; known = seen; all = next
         const pins = {}; for (const i of next) if (i.locked) pins[i.key] = true
         locked = pins
@@ -305,7 +308,14 @@ ShellRoot {
         refresh()
     }
     function leave() { const now = currentItem(), k = recent.find(k => now && k !== now.key && items.some(i => i.key === k)); if (k) open(items.find(i => i.key === k)) }
-    function bringBack(row) { waiting = waiting.concat([row]); undoEnd.restart(); send("create_tab", {url: row.url, quiet: true}) }
+    // Once: a page that is still there, or that was just asked for, is not opened again (a second browser that answers
+    // in place of the first one made it come back without end).
+    property var brought: ({})
+    function bringBack(row) {
+        if (tabs.some(t => t.url === row.url) || Date.now() - (brought[row.url] || 0) < 15000) return
+        brought[row.url] = Date.now()
+        waiting = waiting.concat([row]); undoEnd.restart(); send("create_tab", {url: row.url, quiet: true})
+    }
     // Pins of the earlier versions become ordinary pinned rows, once.
     Timer {
         interval: 1500; repeat: true; running: root.online && !root.starting && root.oldPins.length > 0
@@ -439,15 +449,15 @@ ShellRoot {
     function open(item) {
         if (item.hover) return showFloat(item)
         if (item.kind === "gap") return openGap(item.key)
-        page = ""; endEdit(); gapAt = ""
-        const down = windows.some(w => w.address === item.address && Logic.docked(w))
-        if (item.low || down) lowHold.restart()
-        if (!item.low && spaces.length > 1 && homeOf[item.key] && homeOf[item.key] !== space) { space = homeOf[item.key]; spaceHold.restart() }
+        page = ""; endEdit()
+        // The page at the bottom is already on the screen: only the keyboard goes to it.
+        if (item.low) { if (!expanded) toggle(); if (valid(item.address)) { dispatch([focusCall(item.address)]); expect(item) } return }
+        gapAt = ""
+        if (spaces.length > 1 && homeOf[item.key] && homeOf[item.key] !== space) { space = homeOf[item.key]; spaceHold.restart() }
         blank = false
         // The compositor changes the view at once. Chrome is told only when its page changes, and
         // never asks for the focus: that request could arrive after a later choice.
-        if (valid(item.address)) dispatch((down ? undockCalls(item.address, true) : []).concat([focusCall(item.address)]))
-        if (down) undocked(item.address)
+        if (valid(item.address)) dispatch([focusCall(item.address)])
         if (item.kind === "tab" && !(item.paneActive && valid(item.address))) send("activate_tab", {id: item.id, quick: valid(item.address)})
         expect(item)
         for (const f of floats) if (f.shown && !f.kept) putAway(f.address)
@@ -476,16 +486,18 @@ ShellRoot {
         else if (focused) dispatch(['hl.dsp.window.close({window="address:' + focused.address + '"})'])
     }
     // Give a page its own native window (no reload), then continue with its address.
-    function ownWindow(item, done) {
+    // small: one without tabs, which may be narrow (an extension older than 3.6 does not know them).
+    function ownWindow(item, done, small) {
         if (item.kind !== "tab") return done(item.address)
         const tab = tabs.find(t => t.id === item.id)
         if (!tab) return
-        if (tabs.filter(t => t.windowId === tab.windowId).length === 1) { if (valid(chromeMap[tab.windowId])) done(chromeMap[tab.windowId]); return }
+        const change = !!small && tab.popup === false
+        if (!change && tabs.filter(t => t.windowId === tab.windowId).length === 1) { if (valid(chromeMap[tab.windowId])) done(chromeMap[tab.windowId]); return }
         awaitWindow(tab.id, tab.windowId, done)
-        send("split_tab", {id: tab.id})
+        send("split_tab", {id: tab.id, small: change})
     }
     function awaitWindow(tabId, windowId, done) {
-        detaching = {known: windows.map(w => w.address), tabId: tabId, windowId: windowId, done: done}
+        detaching = {known: windows.map(Logic.identity), tabId: tabId, windowId: windowId, done: done}
         detachTimeout.restart()
     }
     function settleDetach() {
@@ -493,7 +505,7 @@ ShellRoot {
         if (!d) return
         const tab = tabs.find(t => t.id === d.tabId)
         if (d.tabId !== null && (!tab || tab.windowId === d.windowId)) return
-        const created = windows.find(w => Logic.isChrome(w) && !d.known.includes(w.address))
+        const created = windows.find(w => Logic.isChrome(w) && !d.known.includes(Logic.identity(w)))
         if (!created) return
         detaching = null
         if (tab) { const map = Object.assign({}, chromeMap); map[tab.windowId] = created.address; chromeMap = map }
@@ -528,7 +540,7 @@ ShellRoot {
     function splitToggle() {
         const now = currentItem()
         if (!now) return
-        if (now.low) return lowEnd()
+        if (now.low) return
         // A floating page settles beside the page behind it.
         if (now.hover) return floatBack(now, true)
         if (now.view !== null) return items.filter(i => i.view === now.view && i.key !== now.key).forEach(separate)
@@ -559,7 +571,7 @@ ShellRoot {
     function change(address, values) { windowsText = ""; windows = windows.map(w => w.address === address ? Object.assign({}, w, values) : w) }
     // box and kept: as remembered from the last session, then it starts put away.
     function floatOut(item, at, box, kept) {
-        if (item && item.low) { lowEnd(); item = all.find(i => i.key === item.key) }
+        if (item && item.low) return lowEnd()
         if (!item || item.hover || detaching) return
         // What will be behind: the page on screen, or the previous one when that page itself comes out.
         const now = backItem(), rest = item.view !== null ? items.find(i => i.view === item.view && i.key !== item.key) : null
@@ -594,6 +606,28 @@ ShellRoot {
         if (calls.length) { floatHold.restart(); dispatch(calls); refresh() }
         if (!strays.running && Logic.popups(popups, windows, chromeMap).length) strays.restart()
     }
+    // Never under the bar: some programs (Windows ones above all) place themselves again after they have opened, and
+    // the bar may get wider. A program that insists is left alone after a few times.
+    property var pushed: ({})
+    function pushOut() {
+        if (grab || sizing) return
+        const mid = screenOf.x + screenOf.width / 2, calls = [], now = Date.now()
+        for (const w of windows) {
+            const b = Logic.hovering(w) && w.mapped !== false && !w.fullscreen ? Logic.aside(room, mid, w.at, w.size) : null
+            if (!b) continue
+            const p = pushed[w.address] && now - pushed[w.address].since < 4000 ? pushed[w.address] : pushed[w.address] = {since: now, count: 0}
+            if (++p.count > 8) continue
+            if (b.w !== w.size[0]) calls.push('hl.dsp.window.resize({x=' + b.w + ',y=' + b.h + ',' + win(w.address) + '})')
+            calls.push('hl.dsp.window.move({x=' + b.x + ',y=' + b.y + ',' + win(w.address) + '})')
+        }
+        if (calls.length) { dispatch(calls); pushAgain.restart() }
+    }
+    // The compositor does not tell when a window moves or changes its size by itself: looked at again after a click, and
+    // slowly while an old kind of window, the only ones that do it, floats on the screen.
+    Timer { id: pushAgain; interval: 250; onTriggered: root.readWindows() }
+    Timer { interval: 1500; repeat: true; running: root.windows.some(w => w.xwayland && Logic.hovering(w) && !/^special/.test(w.workspace.name)); onTriggered: root.readWindows() }
+    onRoomChanged: pushSoon.restart()
+    Timer { id: pushSoon; interval: 60; onTriggered: root.pushOut() }
     // The page may still change the name of its window: once it is quiet.
     Timer {
         id: strays; interval: 80
@@ -630,12 +664,6 @@ ShellRoot {
         if (!valid(item.address)) return
         dispatch((item.kept ? ['hl.dsp.window.pin({action="disable",' + win(item.address) + '})'] : []).concat([moveCall(item.address, '"special:hover"', false)]))
     }
-    function keepFloat(item) {
-        if (!item || !item.hover) return
-        if (!item.shown) showFloat(item)
-        dispatch(['hl.dsp.window.pin({action="' + (item.kept ? "disable" : "enable") + '",' + win(item.address) + '})'])
-        change(item.address, {pinned: !item.kept}); refresh()
-    }
     function toggleFloat() {
         const front = floats.find(i => i.active) || floats.find(i => i.shown && !i.kept)
         if (front) return hideFloat(front)
@@ -652,6 +680,7 @@ ShellRoot {
     function putAway(address) { dispatch([moveCall(address, '"special:hover"', false)]) }
     function clicked() {
         if (menu.visible && !menuOver.hovered) menu.visible = false
+        if (windows.some(c => Logic.hovering(c) && !/^special/.test(c.workspace.name))) pushAgain.restart()
         const front = windows.filter(c => Logic.hovering(c) && !c.pinned && !/^special/.test(c.workspace.name))
         if (front.length && !grab) pointer((x, y) => {
             if (x < room.x || windows.some(c => c.floating && !/^special/.test(c.workspace.name) && Logic.within(c, x, y, 10))) return
@@ -680,78 +709,114 @@ ShellRoot {
     Timer { interval: 8; repeat: true; running: !!root.grab; onTriggered: if (!root.grabAsked) { root.grabAsked = true; root.pointer((x, y) => { root.grabAsked = false; if (root.grab) root.grabStep(x, y) }) } }
 
     // ---- The page at the bottom of the bar -------------------------------------------------
-    // Any page or window: its row leaves the list, and while it is not on the screen it waits out of sight, shown live
-    // at the width of the bar. Opened, it is an ordinary page; it goes back down as soon as another one is chosen.
+    // Any page or window, and the real one: it is laid under a hole of the bar and stays on the screen whatever is
+    // open beside it. The bar only decides where the hole is; everything inside belongs to the window.
     property var low: null
     property real lowHeight: 0
+    // Height of what keeps its own shape (a game, a player), for a width of 1.
+    property real lowShape: .75
     readonly property var lowItem: low ? all.find(i => i.key === low.key) || null : null
     readonly property var lowWin: lowItem ? windows.find(w => w.address === lowItem.address) || null : null
     readonly property bool lowDocked: !!lowWin && Logic.docked(lowWin)
     readonly property real lowWide: panel.width - Px.gap
-    // A page with a video shows the video alone, unless the whole page was asked for.
-    property bool lowWhole: false
-    readonly property var lowVideo: { const t = lowItem && lowItem.kind === "tab" ? tabs.find(t => t.id === lowItem.id) : null; return t && t.video || null }
-    readonly property var lowPart: lowDocked && !lowWhole && lowVideo ? Logic.videoPart(lowVideo, lowWin.size) : null
-    // A site that does not fold: its video would be cut in a narrow window.
-    property bool lowBroad: false
-    onLowVideoChanged: if (lowVideo && lowDocked && !lowWhole && !lowBroad && lowVideo.x + lowVideo.w > lowVideo.iw + 2) { lowBroad = true; lowReshape.restart() }
     // All the room above the player and the levels.
     readonly property real lowMost: Math.max(60, body.height - sheet.others)
-    // What keeps its shape is shown whole; a page starts three quarters as high as it is wide.
-    readonly property real lowTall: Px.at(Math.min(lowHeight > 1 ? lowMost : body.height * .6, lowHeight > 1 ? lowHeight : lowPart ? lowWide * lowPart.h * lowWin.size[1] / (lowPart.w * lowWin.size[0]) : lowWin && !Logic.bends(lowWin) ? lowWide * lowWin.size[1] / Math.max(1, lowWin.size[0]) : lowWide * .75))
-    // Chrome does not go under 510: the page is laid out for a narrow window, then reduced to the bar.
-    function lowSize() { if (lowBroad && !lowWhole) return {w: 1280, h: 800}; const w = Math.max(512, Math.round(lowWide)); return {w: w, h: Math.round(w * (lowPart ? .75 : lowTall / lowWide))} }
+    readonly property real lowTall: Px.at(lowHeight > 1 ? Math.min(lowMost, lowHeight) : Math.min(body.height * .6, lowWide * lowShape))
+    readonly property real lowTop: body.y + bottom.y + lowBlock.y + lowView.y
+    readonly property bool lowOpen: lowDocked && lowBlock.visible && lowView.visible
+    // Where the window goes: a little larger than the hole when the zoom gives fractions, never smaller.
+    readonly property var lowBox: ({x: screenOf.x, y: screenOf.y + Math.floor(lowTop), w: Math.ceil(lowWide), h: Math.ceil(lowTop + lowTall) - Math.floor(lowTop)})
+    property string lowPlaced: ""
+    // Chrome refuses to be narrower than 500, except for its small windows without tabs: the page moves into one, as
+    // it is, and back into an ordinary window when it returns to the list. These are the ones we made.
+    property var lowTabs: ({})
+    function lowMine(t) {
+        if (!lowTabs[t.id] && (windows.some(w => Logic.small(w) && w.title === t.title) || waiting.some(r => r.low && r.kind === "tab" && r.url === t.url))) lowTabs[t.id] = true
+        return !!lowTabs[t.id]
+    }
     function dock(address) {
-        const w = windows.find(c => c.address === address), calls = ['hl.dsp.window.tag({tag="+low",' + win(address) + '})']
-        if (Logic.bends(w)) { const b = lowSize(); calls.push('hl.dsp.window.float({action="enable",' + win(address) + '})', 'hl.dsp.window.resize({x=' + b.w + ',y=' + b.h + ',' + win(address) + '})') }
-        dispatch(calls.concat([moveCall(address, '"special:low"', false)]))
-        change(address, {tags: ["low"], workspace: {id: -97, name: "special:low"}})
+        const a = win(address), w = windows.find(c => c.address === address)
+        lowPlaced = ""
+        dispatch(['hl.dsp.window.tag({tag="+low",' + a + '})', 'hl.dsp.window.float({action="enable",' + a + '})'].concat(w && Logic.isChrome(w) ? ['hl.dsp.window.fullscreen_state({internal=0,client=2,action="set",' + a + '})'] : []))
+        change(address, {tags: ["low"], floating: true, pinned: false})
     }
-    function undockCalls(address, follow) {
-        return [moveCall(address, '"emptynm"', follow), 'hl.dsp.window.float({action="disable",' + win(address) + '})', 'hl.dsp.window.tag({tag="-low",' + win(address) + '})']
+    Timer { id: lowSoon; interval: 16; onTriggered: root.lowPlace() }
+    onLowBoxChanged: lowSoon.start()
+    onExpandedChanged: lowSoon.start()
+    function lowPlace() {
+        const w = lowWin, b = lowBox
+        if (!w || !lowDocked) return
+        const a = win(w.address), away = /^special/.test(w.workspace.name)
+        // A folded bar has no room for it, a full screen page no place: it waits out of sight, and goes on playing.
+        if (!expanded || windows.some(c => c.fullscreen > 1 && c.address !== w.address && focused && c.workspace.id === focused.workspace.id)) {
+            if (!away) { dispatch(['hl.dsp.window.pin({action="disable",' + a + '})', moveCall(w.address, '"special:low"', false)]); change(w.address, {pinned: false, workspace: {id: -97, name: "special:low"}}) }
+            return
+        }
+        const text = [w.address, b.x, b.y, b.w, b.h].join(), calls = []
+        if (text !== lowPlaced) calls.push('hl.dsp.window.resize({x=' + b.w + ',y=' + b.h + ',' + a + '})', 'hl.dsp.window.move({x=' + b.x + ',y=' + b.y + ',' + a + '})')
+        if (away || !w.pinned) calls.push(moveCall(w.address, '"+0"', false), 'hl.dsp.window.pin({action="enable",' + a + '})')
+        if (!calls.length) return
+        lowPlaced = text; lowFit.restart()
+        dispatch(calls)
+        change(w.address, {pinned: true, workspace: away && focused ? focused.workspace : w.workspace})
     }
-    function undocked(address) { change(address, {tags: [], floating: false, workspace: {id: -1000 - parseInt(address.slice(-6), 16), name: ""}}) }
-    function lowShaped() { if (lowDocked && Logic.bends(lowWin)) { const b = lowSize(); dispatch(['hl.dsp.window.resize({x=' + b.w + ',y=' + b.h + ',' + win(lowWin.address) + '})']) } refresh() }
-    onLowWideChanged: lowReshape.restart()
-    Timer { id: lowReshape; interval: 300; onTriggered: root.lowShaped() }
+    // One that refuses to be so narrow: the bar makes room for it.
+    Timer {
+        id: lowFit; interval: 700
+        onTriggered: {
+            const w = root.lowWin
+            if (!w || !root.lowDocked || !root.expanded || root.sizing || w.size[0] <= root.lowBox.w + 1 || root.barWidth >= root.barMost) return
+            root.barWidth = Math.min(root.barMost, w.size[0] + Math.ceil(Px.gap)); root.setting("set_bar", {width: root.barWidth})
+        }
+    }
     function lowPut(item, height) {
-        if (!item || item.kind === "gap" || item.born || detaching) return
+        if (!item || item.kind === "gap" || item.born || item.low || detaching) return
         page = ""; endEdit()
-        if (low && low.key !== item.key) lowEnd()
+        if (low) return lowEnd(() => lowPut(all.find(i => i.key === item.key), height))
         const now = backItem(), other = i => i.key !== item.key && i.kind !== "gap"
         const behind = now && now.key !== item.key ? now : items.find(i => i.key === recent.find(k => items.some(o => o.key === k && other(o)))) || items.find(other)
-        const seen = item.shown
+        const seen = item.shown, was = windows.find(w => w.address === item.address)
+        lowShape = was && !Logic.bends(was) ? Math.max(.2, Math.min(2, was.size[1] / Math.max(1, was.size[0]))) : .75
+        if (item.kind === "tab") lowTabs[item.id] = true
         ownWindow(item, a => {
             const fresh = a !== item.address
-            lowHeight = height > 1 ? height : 0; lowWhole = lowBroad = false; low = {key: item.key}
-            if (item.kind === "tab") send("watch_video", {id: item.id})
+            lowHeight = height > 1 ? height : 0; low = {key: item.key}
             lowHold.restart()
             if (item.hover) dispatch(['hl.dsp.window.pin({action="disable",' + win(a) + '})', 'hl.dsp.window.tag({tag="-hover",' + win(a) + '})'])
             if (!Logic.docked(windows.find(w => w.address === a))) dock(a)
-            refresh()
+            refresh(); lowPlace()
             const back = behind && all.find(i => i.key === behind.key)
             if (back && (seen || fresh)) open(back)
             else if (seen || fresh) { blank = true; dispatch(['hl.dsp.focus({workspace="emptynm"})']); refresh() }
-        })
+        }, true)
     }
-    // Back in the list, at the place it had.
-    function lowEnd() {
-        const w = lowWin
-        low = null
-        if (w && Logic.docked(w)) { dispatch(undockCalls(w.address, false)); undocked(w.address) }
-        refresh()
+    // Back in the list, at the place it had, and on the screen.
+    function lowEnd(then) {
+        const w = lowWin, i = lowItem, tab = i && i.kind === "tab" ? tabs.find(t => t.id === i.id) : null
+        low = null; lowHold.restart()
+        const done = () => { refresh(); if (then) then(); else if (i) { const row = all.find(o => o.key === i.key); if (row) open(row) } }
+        if (!w || !Logic.docked(w)) return done()
+        if (tab && tab.popup && online) {
+            awaitWindow(tab.id, tab.windowId, done)
+            return send("split_tab", {id: tab.id})
+        }
+        const a = win(w.address)
+        dispatch(['hl.dsp.window.pin({action="disable",' + a + '})', moveCall(w.address, '"emptynm"', true), 'hl.dsp.window.float({action="disable",' + a + '})', 'hl.dsp.window.tag({tag="-low",' + a + '})'])
+        change(w.address, {tags: [], floating: false, pinned: false, workspace: {id: -1000 - parseInt(w.address.slice(-6), 16), name: ""}})
+        done()
     }
     function lowToggle() { const now = all.find(i => i.active); now && now.low ? lowEnd() : now ? lowPut(now) : lowItem && open(lowItem) }
-    // While it is being opened, the windows are still those from before.
+    // While it is being put down, the windows are still those from before.
     Timer { id: lowHold; interval: 600; onTriggered: root.refresh() }
     function lowFollow() {
         if (!low || starting || detaching || lowHold.running) return
         const i = lowItem
-        if (!i) { if (online || low.key[0] === "w") low = null; return }
+        if (!i) { if (online || low.key[0] === "w") { low = null; lowPlaced = "" } return }
         if (!valid(i.address)) return
         // Another page was opened in its window.
         if (i.kind === "tab" && !i.paneActive) return lowEnd()
-        if (!i.shown && !lowDocked) dock(i.address)
+        if (!lowDocked) dock(i.address)
+        lowPlace()
     }
     property var relow: null
 
@@ -825,7 +890,9 @@ ShellRoot {
                     if (s.settings.clock) clockFormat = s.settings.clock.format
                     if (!settingsLoaded) { expanded = !s.settings.compact; settingsLoaded = true }
                 }
-                tabs = online ? s.tabs : []; popups = online && s.popups || []
+                if (s.extension) Logic.setOwn(s.extension)
+                const small = online && s.popups || []
+                tabs = online ? s.tabs.concat(small.filter(lowMine)) : []; popups = small.filter(t => !lowMine(t))
                 refresh(); if (popups.length) welcome()
             } catch(e) { online = false; tabs = []; refresh() }
             eventRequest.restart()
@@ -924,7 +991,9 @@ ShellRoot {
     // Reload turns into a cross while the page loads, as in Chrome. It does so at once, before Chrome says so.
     readonly property bool loading: !!activeTab && (activeTab.loading === true || reloading.running)
     Timer { id: reloading; interval: 400 }
-    function reload() { reloading.restart(); send("reload") }
+    function reload() { reloading.restart(); send("reload", here) }
+    // The page these buttons speak about, also when it is the one at the bottom.
+    readonly property var here: activeTab ? {id: activeTab.id} : ({})
     // Escape is Chrome's own key for this: the extension needs no right over the pages.
     function stopLoading() {
         reloading.stop()
@@ -1036,6 +1105,15 @@ ShellRoot {
         const title = p.trackTitle || "", chrome = /chrom/i.test(p.desktopEntry + p.identity)
         return chrome ? all.find(i => i.kind === "tab" && title && i.title.includes(title)) || all.find(i => i.audible) : all.find(i => i.kind === "window" && i.app.toLowerCase().includes((p.desktopEntry || p.identity).toLowerCase()))
     }
+    // While the strip is dragged, only the last value counts: one at a time, the next one 40 ms later.
+    property var soundNext: null
+    function setSound(tab, volume, mute) {
+        if (volume !== null || mute !== null) tabs = tabs.map(t => t.id === tab && t.sound ? Object.assign({}, t, {sound: {volume: volume === null ? t.sound.volume : volume, muted: mute === null ? t.sound.muted && !volume : mute}}) : t)
+        soundNext = Object.assign({id: tab}, volume === null ? {} : {volume: volume}, mute === null ? {} : {mute: mute})
+        if (!soundTimer.running) { soundTimer.start(); sendSound() }
+    }
+    function sendSound() { const s = soundNext; soundNext = null; if (s && online) send("sound", s); return !!s }
+    Timer { id: soundTimer; interval: 40; onTriggered: if (root.sendSound()) restart() }
     function openPlayer(p) {
         const item = playerItem(p)
         if (item) open(item); else if (p.canRaise) p.raise()
@@ -1066,11 +1144,11 @@ ShellRoot {
         if (!next) return
         stepped = next.key; stepping.restart(); open(next)
     }
-    function shift(by) { if (lowItem && lowItem.active) lowEnd(); const now = currentItem(); if (now && !now.hover) rearrange(now, Logic.shifted(rows, now.key, by)) }
+    function shift(by) { if (lowItem && lowItem.active) return lowEnd(); const now = currentItem(); if (now && !now.hover) rearrange(now, Logic.shifted(rows, now.key, by)) }
     // To the place shown by its number.
     // An empty place is simply taken, and the old one stays empty.
     function placeAt(index, item) {
-        if (!item && lowItem && lowItem.active) lowEnd()
+        if (!item && lowItem && lowItem.active) return lowEnd()
         const now = item || currentItem()
         if (!now || now.hover || now.low) return
         if (!rows[index] || rows[index].kind === "gap") return now.view === null ? rearrange(now, Logic.swapped(pad(index), now.key, index)) : undefined
@@ -1118,7 +1196,6 @@ ShellRoot {
     Key { name: "darker"; onPressed: root.nudgeLight(-1) }
     Key { name: "float"; onPressed: root.toggleFloat() }
     Key { name: "floatpage"; onPressed: { const now = root.currentItem(); if (now) now.hover ? root.floatBack(now) : root.floatOut(now) } }
-    Key { name: "floatkeep"; onPressed: root.keepFloat(root.floats.find(i => i.active) || root.floats.find(i => i.shown)) }
     Key { name: "floatmove"; onPressed: root.grabStart("", "move"); onReleased: root.grabEnd() }
     Key { name: "floatsize"; onPressed: root.grabStart("", "rb"); onReleased: root.grabEnd() }
     Key { name: "low"; onPressed: root.lowToggle() }
@@ -1196,7 +1273,7 @@ ShellRoot {
     function readWindows() {
         hypr.ask("j/clients", text => {
             if (text === windowsText) return
-            try { windows = JSON.parse(text); windowsText = text; refresh(); welcome(); settleFloats() } catch(e) { console.warn(e) }
+            try { windows = JSON.parse(text); windowsText = text; refresh(); welcome(); pushOut(); settleFloats() } catch(e) { console.warn(e) }
         })
     }
     Process {
@@ -1267,7 +1344,13 @@ ShellRoot {
         anchors { left: true; top: true; bottom: true }
         implicitWidth: root.expanded ? Math.min(root.barWidth, root.barMost) : 32
         exclusiveZone: implicitWidth
-        color: "#0b0b0e"
+        // Its background leaves a hole where the page at the bottom lies: seen and clicked through it.
+        color: "transparent"
+        mask: root.lowOpen ? holed : null
+        Region { id: holed; width: panel.width; height: panel.height; Region { y: Math.ceil(root.lowTop); width: Math.floor(root.lowWide); height: Math.floor(root.lowTop + root.lowTall) - Math.ceil(root.lowTop); intersection: Intersection.Subtract } }
+        Rectangle { width: parent.width; height: root.lowOpen ? root.lowTop : parent.height; color: "#0b0b0e" }
+        Rectangle { visible: root.lowOpen; y: root.lowTop + root.lowTall; width: parent.width; height: parent.height - y; color: "#0b0b0e" }
+        Rectangle { visible: root.lowOpen; x: root.lowWide; y: root.lowTop; width: Px.gap; height: root.lowTall; color: "#0b0b0e" }
         WlrLayershell.layer: WlrLayer.Top
         WlrLayershell.namespace: "vanta"
         // The sidebar only takes the keyboard while something is typed in it.
@@ -1308,8 +1391,8 @@ ShellRoot {
                 function edge(i) { return Math.round(i * (Math.floor(head.width * Px.dpr) + Px.gap * Px.dpr) / count) / Px.dpr }
                 function cell(i) { return root.expanded ? cells.edge(i + 1) - cells.edge(i) - Px.gap : head.width }
                 columns: root.expanded ? count : 1; spacing: Px.gap; bottomPadding: Px.gap
-                Tool { width: cells.cell(0); height: Px.at(40); size: 15; glyph: "\uf060"; enabled: !!root.activeTab; onClicked: root.send("go_back") }
-                Tool { width: cells.cell(1); height: Px.at(40); size: 15; glyph: "\uf061"; enabled: !!root.activeTab; onClicked: root.send("go_forward") }
+                Tool { width: cells.cell(0); height: Px.at(40); size: 15; glyph: "\uf060"; enabled: !!root.activeTab; onClicked: root.send("go_back", root.here) }
+                Tool { width: cells.cell(1); height: Px.at(40); size: 15; glyph: "\uf061"; enabled: !!root.activeTab; onClicked: root.send("go_forward", root.here) }
                 Tool { width: cells.cell(2); height: Px.at(40); size: 15; glyph: root.loading ? "\uf00d" : "\uf2f9"; enabled: !!root.activeTab; onClicked: root.loading ? root.stopLoading() : root.reload() }
                 Tool { width: cells.cell(3); height: Px.at(40); size: 17; glyph: "\u002b"; onClicked: { if (!root.expanded) { root.expanded = true; root.foldBack = true } root.newPage() } }
                 Tool { visible: root.personal; width: cells.cell(4); height: Px.at(40); size: 15; glyph: "\uf120"; onClicked: root.terminal([]) }
@@ -1466,8 +1549,8 @@ ShellRoot {
                         visible: root.expanded
                         anchors { right: parent.right; top: parent.top; bottom: parent.bottom }
                         Glyph { visible: row.modelData.kind === "tab" && (row.modelData.audible || row.modelData.muted); width: 26; height: parent.height; size: 11; glyph: row.modelData.muted ? "\uf6a9" : "\uf028"; onClicked: root.send("mute_tab", {id: row.modelData.id}) }
-                        Glyph { visible: hover.hovered && !row.vacant && !root.drag && (row.modelData.view !== null || !row.modelData.active); width: 26; height: parent.height; size: 12; on: row.modelData.view !== null; glyph: "\uf0db"; onClicked: root.beside(row.modelData) }
-                        Glyph { visible: hover.hovered && !row.vacant && !root.drag; width: 26; height: parent.height; size: 12; glyph: "\uf2d2"; onClicked: root.floatOut(row.modelData) }
+                        Glyph { visible: hover.hovered && !row.vacant && !row.modelData.locked && !root.drag && (row.modelData.view !== null || !row.modelData.active); width: 26; height: parent.height; size: 12; on: row.modelData.view !== null; glyph: "\uf0db"; onClicked: root.beside(row.modelData) }
+                        Glyph { visible: hover.hovered && !row.vacant && !row.modelData.locked && !root.drag; width: 26; height: parent.height; size: 12; glyph: "\uf2d2"; onClicked: root.floatOut(row.modelData) }
                         // Without pictures the number takes the place of the cross.
                         Text { visible: !root.pictured && root.numbers && row.modelData.place < 9 && !row.vacant; width: 32; height: parent.height; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; text: row.modelData.place + 1; color: "#ffffff"; font { pixelSize: 14; weight: Font.Bold } }
                         Glyph { visible: !row.modelData.locked && (!row.vacant || hover.hovered) && !(root.numbers && !root.pictured && row.modelData.place < 9); width: 32; height: parent.height; size: 13; idle: hover.hovered ? "#c4c4cc" : "#55555e"; glyph: "\uf00d"; onClicked: root.close(row.modelData) }
@@ -1541,7 +1624,6 @@ ShellRoot {
                         item: modelData; expanded: root.expanded; pictured: root.pictured; mark: root.numbers && (modelData.key === root.lastFloat || root.floats.length === 1) ? "O" : ""
                         picture: modelData.kind === "tab" ? root.favicon(modelData.icon) : root.iconFor(modelData.app)
                         onToggled: modelData.shown ? root.hideFloat(modelData) : root.showFloat(modelData)
-                        onKept: root.keepFloat(modelData)
                         onSettled: root.floatBack(modelData)
                         onClosed: root.close(modelData)
                         onMenu: root.openMenu(modelData, floatRow)
@@ -1735,10 +1817,10 @@ ShellRoot {
                 visible: !!root.drag && root.expanded; height: Px.at(64); color: root.overLow ? "#3a3a42" : "#1c1c21"
                 Text { anchors.centerIn: parent; text: "Put it here"; color: root.overLow ? "#ffffff" : "#a5a5ae"; font.pixelSize: 13 }
             }
-            // The page put at the bottom: its name, and its live picture as long as it is not on the screen.
+            // The page put at the bottom: its name, then the window itself.
             Stack {
                 id: lowBlock
-                visible: root.expanded && !!root.lowItem && !root.choosing
+                visible: root.expanded && !!root.lowItem
                 FloatRow {
                     id: lowRow
                     height: root.rowHeight - Px.gap; low: true
@@ -1748,30 +1830,27 @@ ShellRoot {
                     onSettled: root.lowEnd()
                     onClosed: root.close(root.lowItem)
                     onMenu: root.openMenu(root.lowItem, lowRow)
-                }
-                Mirror {
-                    id: view
-                    visible: root.lowDocked && (root.page === "" || sheet.wanted <= sheet.most - height - Px.gap * 2)
-                    height: root.lowTall
-                    client: root.lowWin
-                    part: root.lowPart; whole: !!part || !Logic.bends(root.lowWin)
-                    acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
-                    onClicked: mouse => mouse.button === Qt.LeftButton ? root.open(root.lowItem) : mouse.button === Qt.RightButton ? root.openMenu(root.lowItem, view) : root.close(root.lowItem)
-                    // Its upper edge makes it higher or lower.
+                    // Its upper edge makes the page higher or lower.
                     Sash {
                         vertical: false; height: 6; width: parent.width
                         property real from: 0
                         property real tall: 0
-                        onPressed: mouse => { from = mapToItem(null, 0, mouse.y).y; tall = view.height }
+                        onPressed: mouse => { from = mapToItem(null, 0, mouse.y).y; tall = root.lowTall }
                         onPositionChanged: mouse => { if (pressed) root.lowHeight = Math.max(60, Math.min(root.lowMost, tall + from - mapToItem(null, 0, mouse.y).y)) }
-                        onReleased: root.lowShaped()
+                        onReleased: root.refresh()
                     }
+                }
+                // The hole. It closes for a panel or for the choices when they need the room: the window stays under.
+                Item {
+                    id: lowView
+                    visible: root.lowDocked && (root.choosing ? body.height - sheet.others - height > 240 : root.page === "" || sheet.wanted <= sheet.most - height - Px.gap * 2)
+                    height: root.lowTall
                 }
             }
             Loader {
                 id: player
                 active: root.personal; visible: root.expanded && !!item && item.shown.length > 0
-                sourceComponent: Media { named: p => !!root.lowItem && root.playerItem(p) === root.lowItem; onOpened: player => root.openPlayer(player); onTyping: on => root.typing(on) }
+                sourceComponent: Media { named: p => !!root.lowItem && root.playerItem(p) === root.lowItem; onOpened: player => root.openPlayer(player); onTyping: on => root.typing(on); tabOf: p => { const i = root.playerItem(p); return i && i.kind === "tab" ? root.tabs.find(t => t.id === i.id) || null : null }; onSounded: (tab, volume, mute) => root.setSound(tab, volume, mute) }
             }
             // Always there: brightness and sound
             Stack {
@@ -2028,9 +2107,9 @@ ShellRoot {
         if (!i) return []
         if (i.actions) return i.actions
         if (i.space) return [["Rename", () => renameSpace(i.space)], ["New space", () => newSpace(null)], ["Remove, keep its pages", () => removeSpace(i.space)]]
-        if (i.born) return [[i.kept ? "Stop keeping in front" : "Keep in front", () => keepFloat(i)], ["Close", () => close(i)]]
-        if (i.low) return (lowPart || lowWhole ? [[lowWhole ? "Only the video" : "Whole page", () => { lowWhole = !lowWhole; lowHeight = 0; lowShaped() }]] : []).concat([["Back to the list", () => lowEnd()], ["Float above", () => floatOut(i)], [i.locked ? "Unpin" : "Pin", () => setPin(i, !i.locked)]], i.locked ? [] : [["Close", () => close(i)]])
-        if (i.hover) return [[i.kept ? "Stop keeping in front" : "Keep in front", () => keepFloat(i)], ["Back to the list", () => floatBack(i)], ["Beside the page behind", () => floatBack(i, true)], ["Put at the bottom", () => lowPut(i)], [i.locked ? "Unpin" : "Pin", () => setPin(i, !i.locked)]].concat(i.locked ? [] : [["Close", () => close(i)]])
+        if (i.born) return [["Close", () => close(i)]]
+        if (i.low) return [].concat([["Back to the list", () => lowEnd()], [i.locked ? "Unpin" : "Pin", () => setPin(i, !i.locked)]], i.locked ? [] : [["Close", () => close(i)]])
+        if (i.hover) return [["Back to the list", () => floatBack(i)], ["Beside the page behind", () => floatBack(i, true)], ["Put at the bottom", () => lowPut(i)]].concat(i.locked ? [["Unpin", () => setPin(i, false)]] : [["Close", () => close(i)]])
         const side = i.view !== null ? [["Separate", () => separate(i)]] : i.active ? [] : [["Side by side", () => beside(i)]]
         side.push(["Float above", () => floatOut(i)], ["Put at the bottom", () => lowPut(i)])
         const spaced = spaces.filter(s => s.id !== homeOf[i.key]).map(s => ["Move to " + s.name, () => moveToSpace(i, s.id)]).concat([["Move to a new space", () => newSpace(i)]])

@@ -12,6 +12,9 @@ Stack {
     signal typing(bool on)
     // The page of a player that is already named just above.
     property var named: player => false
+    // Its page in Chrome, with the volume of its own player when the extension knows it; and how to change it.
+    property var tabOf: player => null
+    signal sounded(int tab, var volume, var mute)
     readonly property var playing: Mpris.players.values.filter(p => p.isPlaying)
     property var last: null
     function browser(p) { return /chrom|firefox|mozilla/i.test(p.desktopEntry + p.identity + p.dbusName) }
@@ -27,6 +30,13 @@ Stack {
             required property var modelData
             readonly property var nodes: media.streams.filter(n => Logic.sameApp(n.name, [modelData.identity, modelData.desktopEntry, modelData.dbusName].join(" ")))
             readonly property var audio: nodes.length ? nodes[0].audio : null
+            readonly property bool web: media.browser(modelData)
+            readonly property var tab: web ? media.tabOf(modelData) : null
+            readonly property int page: tab ? tab.id : -1
+            readonly property var sound: tab && tab.sound || null
+            // Asked once for each page; the extension then tells every change made in the page.
+            onPageChanged: if (page >= 0) media.sounded(page, null, null)
+            Component.onCompleted: if (page >= 0) media.sounded(page, null, null)
             // A live stream has no end: nothing to move along.
             readonly property bool timed: modelData.positionSupported && modelData.lengthSupported && modelData.length > 0 && modelData.length < 360000
             Timer { interval: 1000; repeat: true; running: line.timed && line.modelData.isPlaying && media.visible; onTriggered: line.modelData.positionChanged() }
@@ -45,14 +55,16 @@ Stack {
                     onSettled: v => line.modelData.position = v
                 }
             }
-            // The volume of this player only, under the same form as the others.
+            // The volume of the video itself, the same slider as in its page or its player. Without one, the volume of
+            // the program.
             Level {
-                readonly property bool own: !line.audio && line.modelData.volumeSupported && line.modelData.canControl
-                visible: !!line.audio || own; from: 0
-                glyph: "\uf001"; off: !!line.audio && line.audio.muted; value: line.audio ? line.audio.volume * 100 : own ? line.modelData.volume * 100 : 0
+                readonly property bool own: !line.web && line.modelData.volumeSupported && line.modelData.canControl
+                visible: !!line.sound || own || !!line.audio; from: 0
+                glyph: "\uf001"; off: line.sound ? line.sound.muted : !own && !!line.audio && line.audio.muted
+                value: line.sound ? line.sound.volume : own ? line.modelData.volume * 100 : line.audio ? line.audio.volume * 100 : 0
                 onTyping: on => media.typing(on)
-                onTapped: if (line.audio) { const m = !line.audio.muted; line.nodes.forEach(n => n.audio.muted = m) }
-                onPicked: v => { if (own) line.modelData.volume = v / 100; else line.nodes.forEach(n => { n.audio.muted = false; n.audio.volume = v / 100 }) }
+                onTapped: if (line.sound) media.sounded(line.page, null, !line.sound.muted); else if (line.audio) { const m = !line.audio.muted; line.nodes.forEach(n => n.audio.muted = m) }
+                onPicked: v => { if (line.sound) media.sounded(line.page, Math.round(v), null); else if (own) line.modelData.volume = v / 100; else line.nodes.forEach(n => { n.audio.muted = false; n.audio.volume = v / 100 }) }
             }
         }
     }

@@ -8,11 +8,10 @@ MouseArea {
     property string picture
     property bool expanded: true
     property bool pictured: true
-    // The page at the bottom of the bar: nothing to keep in front, and it goes back up to the list.
+    // The page at the bottom of the bar: it goes back up to the list.
     property bool low: false
     property string mark: ""
     signal toggled()
-    signal kept()
     signal settled()
     signal closed()
     signal menu()
@@ -38,8 +37,7 @@ MouseArea {
         visible: row.expanded
         anchors { right: parent.right; rightMargin: 4; top: parent.top; bottom: parent.bottom }
         Text { visible: !row.pictured && row.mark !== ""; width: 26; height: parent.height; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; text: row.mark; color: "#ffffff"; font { pixelSize: 14; weight: Font.Bold } }
-        // The pin: stays over every page. The two windows: the sign of a floating page, and the way back to the list.
-        Glyph { visible: !row.low && (over.hovered || row.item.kept); width: 26; height: parent.height; size: 12; glyph: "\uf08d"; on: !!row.item.kept; onClicked: row.kept() }
+        // The two windows: the sign of a floating page, and the way back to the list.
         Glyph { visible: row.low ? over.hovered : !row.item.born; width: 26; height: parent.height; size: 12; glyph: row.low ? "\uf062" : over.hovered ? "\uf2d0" : "\uf2d2"; idle: over.hovered ? "#c4c4cc" : row.item.shown ? "#c4c4cc" : "#55555e"; onClicked: row.settled() }
         Glyph { visible: (over.hovered || !!row.item.born || row.low) && !row.item.locked; width: 28; height: parent.height; size: 13; idle: "#c4c4cc"; glyph: "\uf00d"; onClicked: row.closed() }
     }

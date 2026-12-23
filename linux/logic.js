@@ -3,27 +3,25 @@
 
 // A page floating above the others carries this mark. Windows that float by themselves (passwords, file choices,
 // sign-in pages, video) get it too, with a second one: they never belong to the list of tabs.
+// The compositor gives the address of a closed window to the next one: not enough to tell them apart.
+function identity(w) { return w.address + "/" + (w.stableId || w.initialClass || "") }
 function hovering(w) { return (w.tags || []).some(t => /^hover\*?$/.test(t)) }
 function born(w) { return (w.tags || []).some(t => /^born\*?$/.test(t)) }
-function isChrome(w) { return /^(google-chrome|google-chrome-stable)$/i.test(w.class || "") && (!w.floating || hovering(w) || docked(w)) && !born(w) }
+// Windows without tabs are named after the extension that made them: ours are pages like the others.
+let own = ""
+function setOwn(id) { own = id || "" }
+function small(w) { return own !== "" && (w.class || "").startsWith("chrome-" + own + "-") }
+function isChrome(w) { return (/^(google-chrome|google-chrome-stable)$/i.test(w.class || "") || small(w)) && (!w.floating || hovering(w) || docked(w)) && !born(w) }
 // Small windows opened by a page (sign-in, payment), as told by the extension.
 function popups(told, clients, map) {
     const mapped = Object.keys(map).map(k => map[k])
     return clients.filter(c => isChrome(c) && !c.floating && c.mapped !== false && !mapped.includes(c.address) && (told || []).some(t => chromeTitle(c, t.title)))
 }
 // Floating windows without the mark yet. Menus of old applications are windows too: small, or without a name.
-// A page put at the bottom of the bar waits in a view of its own.
+// A page put at the bottom of the bar: a window that stays on the screen, whatever the view.
 function docked(c) { return !!c && (c.tags || []).some(t => t.replace(/\*$/, "") === "low") }
 // Pages and terminals follow the width they are given. A game, a video player or a picture only gets smaller.
 function bends(c) { return !!c && !c.xwayland && (isChrome(c) || /^foot(client)?$/i.test(c.class || "")) }
-// Which part of its window a video takes, from 0 to 1. Nothing when most of it is scrolled out of sight.
-function videoPart(v, size) {
-    if (!v || !(v.iw > 0) || !(v.ih > 0) || !size) return null
-    const k = size[0] / v.iw, top = Math.max(0, size[1] - v.ih * k), cut = (a, b, max) => [Math.max(0, a), Math.min(max, b)]
-    const x = cut(v.x * k, (v.x + v.w) * k, size[0]), y = cut(top + v.y * k, top + (v.y + v.h) * k, size[1])
-    const seen = Math.max(0, x[1] - x[0]) * Math.max(0, y[1] - y[0])
-    return seen < .6 * v.w * v.h * k * k ? null : {x: x[0] / size[0], y: y[0] / size[1], w: (x[1] - x[0]) / size[0], h: (y[1] - y[0]) / size[1]}
-}
 // Minutes and seconds, hours when there are some.
 function clock(s) { s = Math.max(0, Math.floor(s || 0)); const two = n => String(n).padStart(2, "0"), h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60; return h ? h + ":" + two(m) + ":" + two(s % 60) : m + ":" + two(s % 60) }
 // Two on each line, the long ones alone.
@@ -43,7 +41,7 @@ function shortUrl(url) {
     return m ? m[1] : /^chrome:\/\/newtab/i.test(url || "") ? "" : url || ""
 }
 
-function chromeTitle(w, title) { return !!title && (w.title || "").startsWith(title + " - ") }
+function chromeTitle(w, title) { return !!title && (w.title === title || (w.title || "").startsWith(title + " - ")) }
 
 // Which compositor window shows which Chrome window: by title, then by elimination.
 // Known pairs are kept, because titles reach both sides at slightly different times.
@@ -116,7 +114,7 @@ function buildItems(tabs, clients, map, order) {
             x: w ? w.at[0] * 10000 + w.at[1] : 0,
             hover: hover, kept: hover && !!w.pinned,
             view: shown && !hover && panes[w.workspace.id] > 1 ? w.workspace.id : null,
-            shown: shown && (w.workspace.id === view || hover && !!w.pinned), active: shown && !!focused && w.address === focused.address}
+            shown: shown && (w.workspace.id === view || (hover || docked(w)) && !!w.pinned), active: shown && !!focused && w.address === focused.address}
     })
     // Chrome popups are not normal browser windows; list them so they can be reached and closed.
     const mapped = Object.keys(map).map(k => map[k]), known = new Set(tabs.map(t => t.windowId)).size === mapped.length
@@ -125,7 +123,7 @@ function buildItems(tabs, clients, map, order) {
         items.push({key: "w" + c.address, kind: "window", address: c.address, app: c.class || "", title: c.title || c.class || "?", x: c.at[0] * 10000 + c.at[1],
             hover: hovering(c), born: born(c), kept: hovering(c) && !!c.pinned,
             view: !c.floating && panes[c.workspace.id] > 1 ? c.workspace.id : null,
-            shown: c.workspace.id === view || hovering(c) && !!c.pinned, active: !!focused && c.address === focused.address})
+            shown: c.workspace.id === view || (hovering(c) || docked(c)) && !!c.pinned, active: !!focused && c.address === focused.address})
     }
     // Places left empty on purpose.
     for (const k of order) if (isGap(k)) items.push({key: k, kind: "gap", address: "", title: "", app: "", x: 0, hover: false, kept: false, view: null, shown: false, active: false})
@@ -407,7 +405,15 @@ function floatBox(area, at, box) {
 }
 // The top edge stays on screen, with enough of the page to take it back.
 function keepInside(area, x, y, w, h) {
-    return {x: Math.max(area.x + 80 - w, Math.min(area.x + area.w - 80, x)), y: Math.max(area.y + 8, Math.min(area.y + area.h - 40, y)), w: w, h: h}
+    return {x: Math.max(area.x, Math.min(area.x + area.w - 80, x)), y: Math.max(area.y + 8, Math.min(area.y + area.h - 40, y)), w: w, h: h}
+}
+
+// Where a window that is partly under the bar goes; nothing when it is well placed. One that had put itself in the
+// middle of the whole screen (`mid`) goes to the middle of the room that is left.
+function aside(area, mid, at, size) {
+    if (at[0] >= area.x) return null
+    const w = Math.min(size[0], area.w), centred = Math.abs(at[0] + size[0] / 2 - mid) < 3
+    return {x: Math.round(centred ? area.x + (area.w - w) / 2 : area.x), y: at[1], w: w, h: size[1]}
 }
 
 // ---- Battery -------------------------------------------------------------------------
