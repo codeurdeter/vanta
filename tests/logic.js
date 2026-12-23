@@ -319,3 +319,19 @@ test('a video that nobody sees goes behind another page, never into a group', ()
   assert.equal(of([page(1,10,{...film,shown:true}),page(2,20)]),null); assert.equal(of([page(1,10,film),page(3,10,{paneActive:false}),page(2,20)]),null);
   assert.equal(of([page(1,10,film),page(2,20,{view:4}),page(3,30,{low:true})]),null); assert.equal(of([page(1,10,{sound:{video:false,playing:true}}),page(2,20)]),null);
 });
+
+test('the pages of the bar share its height without ever being drawn over each other', () => {
+  const p=(key,want,kind,least=60)=>({key,want,kind,least}), H=(pages,room,rows)=>{ const h=plain(L.heights(pages,room,rows,33)); for(const k in h) h[k]=Math.round(h[k]); return h };
+  // Enough room: what each one wants.
+  assert.deepEqual(H([p('a',504,'firm'),p('b',200,'loose')],1000,5),{a:504,b:200});
+  // An ordinary page gives way first, the video keeps its shape, five lines of the list stay.
+  assert.deepEqual(H([p('a',504,'firm'),p('b',400,'loose')],937,9),{a:504,b:268});
+  // Two videos: three lines stay, both are smaller.
+  assert.deepEqual(H([p('a',504,'firm'),p('b',504,'firm')],937,9),{a:419,b:419});
+  // A game that refuses to go under 400 leads, the other one gives the rest.
+  assert.deepEqual(H([p('a',400,'firm',400),p('b',504,'firm')],937,9),{a:400,b:438});
+  // By hand: kept as they are down to one line of the list.
+  assert.deepEqual(H([p('a',500,'hand'),p('b',400,'hand')],937,9),{a:500,b:400});
+  // No room at all: smaller than they want rather than outside.
+  const all=H([p('a',400,'firm',400),p('b',400,'firm',400)],600,2); assert.ok(all.a+all.b<=600);
+});

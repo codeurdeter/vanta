@@ -24,6 +24,26 @@ function docked(c) { return !!c && (c.tags || []).some(t => t.replace(/\*$/, "")
 function bends(c) { return !!c && !c.xwayland && (isChrome(c) || /^foot(client)?$/i.test(c.class || "")) }
 // Minutes and seconds, hours when there are some.
 function clock(s) { s = Math.max(0, Math.floor(s || 0)); const two = n => String(n).padStart(2, "0"), h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60; return h ? h + ":" + two(m) + ":" + two(s % 60) : m + ":" + two(s % 60) }
+// Heights of the pages of the bar, {key, want, least, kind}, in a room shared with the list. An ordinary page ("loose") gives
+// way first, so that five lines of the list stay; then a video or a game ("firm"), down to three lines, at the price of black
+// around it; at last what was set by hand. Nothing goes under its `least`, except when there really is no room.
+function heights(pages, room, rows, row) {
+    const h = {}, sum = () => pages.reduce((s, p) => s + h[p.key], 0)
+    for (const p of pages) h[p.key] = Math.max(p.want, p.least)
+    const give = (kind, lines, least) => {
+        for (let turn = 0; turn < 4; turn++) {
+            const over = sum() - (room - Math.min(lines, rows) * row), able = pages.filter(p => (!kind || p.kind === kind) && h[p.key] > least(p) + .5)
+            if (over < .5 || !able.length) return
+            const total = able.reduce((s, p) => s + h[p.key], 0)
+            for (const p of able) h[p.key] = Math.max(least(p), h[p.key] - over * h[p.key] / total)
+        }
+    }
+    give("loose", 5, p => Math.max(p.least, Math.min(p.want, 90)))
+    give("firm", 3, p => p.least)
+    give("", 1, p => p.least)
+    give("", 0, () => 0)
+    return h
+}
 // Two on each line, the long ones alone.
 function paired(list, long) { const out = []; let free = false; for (const v of list) { if (long(v)) { out.push([v]); free = false } else if (free) { out[out.length - 1].push(v); free = false } else { out.push([v]); free = true } } return out }
 function arrivals(clients) { return clients.filter(c => c.floating && !hovering(c) && !docked(c) && c.mapped !== false && !c.hidden && c.size[0] >= 160 && c.size[1] >= 80 && !(c.xwayland && !c.title)) }
