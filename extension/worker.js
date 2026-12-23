@@ -266,6 +266,8 @@ if(typeof module!=='undefined' && module.exports) {
   for(const event of ['onCreated','onRemoved','onFocusChanged']) chrome.windows[event].addListener(schedule);
   chrome.tabs.onRemoved.addListener(id=>{sounds.delete(id);frames.delete(id);shapes.delete(id);});
   chrome.windows.onBoundsChanged?.addListener(hideStrip);
+  // A new version waits for a moment without work, which never comes here: it takes over at once.
+  chrome.runtime.onUpdateAvailable.addListener(()=>chrome.runtime.reload());
   chrome.alarms.create('vanta',{periodInMinutes:0.5});
   chrome.alarms.onAlarm.addListener(loop); chrome.runtime.onStartup.addListener(loop); chrome.runtime.onInstalled.addListener(loop); loop();
 }

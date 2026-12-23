@@ -1534,10 +1534,11 @@ ShellRoot {
         // Its background leaves a hole where a page of the bar lies: seen and clicked through it.
         color: "transparent"
         mask: root.holes.length ? holed : null
+        // (its last pixels on the right are the handle of the bar)
         component Hole: Region {
             property int nth
             readonly property var one: root.holes[nth] || null
-            y: one ? Math.ceil(one.from) : 0; width: one ? Math.floor(root.lowWide) : 0; height: one ? Math.floor(one.to) - Math.ceil(one.from) : 0; intersection: Intersection.Subtract
+            y: one ? Math.ceil(one.from) : 0; width: one ? Math.floor(root.lowWide) - 8 : 0; height: one ? Math.floor(one.to) - Math.ceil(one.from) : 0; intersection: Intersection.Subtract
         }
         Region { id: holed; width: panel.width; height: panel.height; Hole { nth: 0 } Hole { nth: 1 } Hole { nth: 2 } Hole { nth: 3 } Hole { nth: 4 } Hole { nth: 5 } Hole { nth: 6 } Hole { nth: 7 } }
         Repeater { model: root.walls.length; delegate: Rectangle { required property int index; readonly property var one: root.walls[index] || {y: 0, h: 0}; y: one.y; width: panel.width; height: one.h; color: "#0b0b0e" } }
@@ -1845,9 +1846,9 @@ ShellRoot {
                     // Its page, right under: only its height is set here, by the edge that is free. A video sets it by itself.
                     Loader {
                         active: row.pageTall > 0 && !(root.lows[row.modelData.key] || {fill: 1}).fill
-                        width: parent.width; height: 6; y: row.modelData.glued ? -3 : row.height - Px.gap
+                        width: parent.width; height: 12; y: row.modelData.glued ? -4 : row.height - Px.gap; z: 3
                         sourceComponent: Sash {
-                            vertical: false
+                            vertical: false; mark: row.modelData.glued ? -2 : -6
                             property real from: 0
                             property real tall: 0
                             onPressed: mouse => { from = mapToItem(null, 0, mouse.y).y; tall = row.pageTall }
@@ -2184,17 +2185,36 @@ ShellRoot {
             }
         }
         // Edge of the bar: drag to resize, normal size at 240, all the way left to fold it.
-        Sash {
-            id: edge
-            property real wanted: 0
-            anchors { right: parent.right; top: parent.top; bottom: parent.bottom }
-            width: 4
-            onPressed: { root.sizing = true; wanted = panel.width }
-            onPositionChanged: mouse => { if (pressed) { wanted = mapToItem(null, mouse.x, 0).x; if (!edgeRate.running) edgeRate.start() } }
-            onReleased: { edgeRate.stop(); if (Math.abs(wanted - panel.width) > 1) root.sizeBar(wanted); root.sizing = false; root.setting("set_bar", {width: root.barWidth, compact: !root.expanded}) }
-            onCanceled: { edgeRate.stop(); root.sizing = false }
-            Timer { id: edgeRate; interval: 33; onTriggered: root.sizeBar(edge.wanted) }
-        }
+        BarEdge { z: 20; anchors { right: parent.right; top: parent.top; bottom: parent.bottom } width: 9; mark: 3.5 }
+    }
+    // from: where this part of the handle starts on the screen. It is taken anywhere on it: the edge follows the pointer
+    // from where it was.
+    component BarEdge: Sash {
+        id: edge
+        property real from: panel.width - width
+        property real wanted: 0
+        property real grip: 0
+        onPressed: mouse => { root.sizing = true; wanted = panel.width; grip = panel.width - from - mouse.x }
+        onPositionChanged: mouse => { if (pressed) { wanted = from + mouse.x + grip; if (!edgeRate.running) edgeRate.start() } }
+        onReleased: { edgeRate.stop(); if (Math.abs(wanted - panel.width) > 1) root.sizeBar(wanted); root.sizing = false; root.setting("set_bar", {width: root.barWidth, compact: !root.expanded}) }
+        onCanceled: { edgeRate.stop(); root.sizing = false }
+        Timer { id: edgeRate; interval: 33; onTriggered: root.sizeBar(edge.wanted) }
+    }
+    // The other half of this handle, over the first pixels of the page. It stays where it was taken until it is left.
+    PanelWindow {
+        id: rim
+        property real held: -1
+        visible: panel.visible
+        screen: panel.screen
+        anchors { left: true; top: true; bottom: true }
+        margins.left: held >= 0 ? held : panel.width
+        implicitWidth: 7
+        exclusionMode: ExclusionMode.Ignore
+        color: "transparent"
+        WlrLayershell.layer: WlrLayer.Top
+        WlrLayershell.namespace: "vanta-divider"
+        WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+        BarEdge { anchors.fill: parent; mark: -2.5; from: rim.margins.left; onPressedChanged: rim.held = pressed ? panel.width : -1 }
     }
     // ---- Dividers between panes, and the shield above Chrome ---------------------------
     readonly property var dividers: Logic.dividers(windows)
@@ -2228,11 +2248,11 @@ ShellRoot {
             screen: root.screenOf
             anchors { left: true; top: true }
             margins {
-                left: !line ? 0 : (vertical ? line.at - 3 : line.start) - screen.x
-                top: !line ? 0 : (vertical ? line.start : line.at - 3) - screen.y
+                left: !line ? 0 : (vertical ? line.at - 6 : line.start) - screen.x
+                top: !line ? 0 : (vertical ? line.start : line.at - 6) - screen.y
             }
-            implicitWidth: !line || vertical ? 6 : line.length
-            implicitHeight: line && vertical ? line.length : 6
+            implicitWidth: !line || vertical ? 12 : line.length
+            implicitHeight: line && vertical ? line.length : 12
             exclusionMode: ExclusionMode.Ignore
             color: "transparent"
             WlrLayershell.layer: WlrLayer.Top
@@ -2244,7 +2264,7 @@ ShellRoot {
                 onPressed: { root.heldLines = root.dividers; root.heldEdge = grip.line.at; root.held = {line: grip.line, ratio: (grip.line.at - grip.line.from) / grip.line.size, label: ""} }
                 onPositionChanged: mouse => {
                     if (!root.held) return
-                    const l = root.held.line, s = Logic.snap((l.at - 3 + (l.vertical ? mouse.x : mouse.y) - l.from) / l.size, l.size)
+                    const l = root.held.line, s = Logic.snap((l.at - 6 + (l.vertical ? mouse.x : mouse.y) - l.from) / l.size, l.size)
                     const change = s.ratio !== root.held.ratio
                     root.held = {line: l, ratio: s.ratio, label: s.label}
                     if (change && !resizeRate.running) resizeRate.start()
