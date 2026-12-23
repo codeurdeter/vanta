@@ -135,19 +135,25 @@ function byUse(apps, used, usual) {
 
 // Rows for what is typed. The first one is what Enter does. `apps` is already in order of use.
 // Commands of the bar never come first: they must be chosen on purpose.
-function choices(query, items, apps, actions) {
+// `files` are {name, path, place, project}: a project whose name starts with the query may come first.
+function choices(query, items, apps, actions, files) {
     const row = a => ({key: "a" + a.id, kind: "app", text: a.name, app: a})
+    const file = f => ({key: "f" + f.path, kind: "file", text: f.name, file: f})
     const q = plainText(query.trim())
     if (!q) return [{key: "new", kind: "new", text: "New tab"}].concat(apps.map(row))
+    const total = sum(query)
+    if (total !== null) return [{key: "sum", kind: "sum", text: "= " + total, value: total}, {key: "web", kind: "web", text: "Search “" + query.trim() + "”", url: toUrl(query)}]
     const address = toUrl(query), search = address.startsWith("https://www.google.com/search?q=")
     const starts = a => q.length > 1 && plainText(a.name).split(/[\s-]+/).some((w, i, all) => all.slice(i).join(" ").startsWith(q))
     const found = apps.filter(a => plainText(a.name + " " + (a.generic || "")).includes(q))
     const best = search ? found.filter(starts) : []
-    return best.map(row)
+    const paths = (files || []).filter(f => plainText(f.name).includes(q)), first = search && q.length > 2 ? paths.filter(f => f.project && plainText(f.name).startsWith(q)) : []
+    return best.map(row).concat(first.map(file))
         .concat([{key: "web", kind: "web", text: search ? "Search “" + query.trim() + "”" : "Go to " + query.trim(), url: address}])
         .concat(q.length < 2 ? [] : (actions || []).filter(a => plainText(a.text + " " + a.words).split(/[\s-]+/).some(w => w.startsWith(q)) || plainText(a.text).startsWith(q)).map(a => ({key: "c" + a.id, kind: "action", text: a.text, action: a})))
         .concat(items.filter(i => plainText(i.title + " " + (i.url || "")).includes(q)).map(i => ({key: i.key, kind: "open", text: i.title, item: i})))
         .concat(found.filter(a => !best.includes(a)).map(row))
+        .concat(paths.filter(f => !first.includes(f)).map(file))
 }
 
 function clipRows(query, clips) {
@@ -205,28 +211,6 @@ function shortcuts(binds) {
     return lines.map(l => ({text: l.text, keys: (l.mods + " " + (l.keys.length > 2 ? l.keys[0] + "…" + l.keys[l.keys.length - 1] : l.keys.join(" "))).trim()}))
 }
 
-// ---- Date and time ---------------------------------------------------------------------
-// Choices read from, and written to, one Qt date format.
-function clockParts(format) {
-    const f = format.replace(/'[^']*'/g, "")
-    return {day: /dddd/.test(f) ? "dddd" : /ddd/.test(f) ? "ddd" : "", date: /MMMM/.test(f) ? "d MMMM" : /MMM/.test(f) ? "d MMM" : /MM?/.test(f) ? "dd/MM" : "",
-        year: /yy/.test(f), seconds: /s/.test(f), half: /ap?/i.test(f)}
-}
-function clockFormat(p) {
-    const date = p.date ? p.date + (p.year ? (p.date.includes("/") ? "/yyyy" : " yyyy") : "") : p.year ? "yyyy" : ""
-    return [p.day, date, (p.half ? "h:mm" : "HH:mm") + (p.seconds ? ":ss" : "") + (p.half ? " AP" : "")].filter(t => t).join(" ")
-}
-// Own day names replace the day as quoted text, so that their letters are not read as a format.
-function clockText(date, format, names, write) {
-    const name = names.length === 7 ? names[(date.getDay() + 6) % 7] : ""
-    return write(date, name ? format.replace(/'[^']*'|d{3,4}/g, t => t[0] === "'" ? t : "'" + name.replace(/'/g, "''") + "'") : format)
-}
-// Seven names from Monday; anything else goes back to the usual ones.
-function sevenNames(text) {
-    const names = text.split(",").map(n => n.trim().slice(0, 24))
-    return names.length === 7 && names.every(n => n) ? names : []
-}
-
 // ---- Pinned pages ----------------------------------------------------------------------
 // A pin belongs to one tab, wherever that tab goes. links: {pin id: tab id, or null once closed}.
 // `starting`: tab ids are new (Chrome or the bar restarted), so a page of the same site is accepted.
@@ -246,3 +230,99 @@ function linkPins(pins, tabs, links, starting, prefer) {
     for (const pin of open()) next[pin.id] = null
     return next
 }
+
+// ---- Sums typed in the field. Nothing is executed: numbers, + - * / ^ % and brackets are read here.
+function sum(text) {
+    const s = text.trim().replace(/^=/, "").replace(/×/g, "*").replace(/÷/g, "/").replace(/(\d|\))\s*x\s*(?=[\d(])/gi, "$1*").replace(/(\d),(?=\d)/g, "$1.")
+    // Dates, telephone numbers and addresses are not sums.
+    if (!/^[-+*\/^%().\d\s]+$/.test(s) || /^\s*\d{2,4}([-\/])\d{1,2}\1\d{2,4}\s*$/.test(s) || /\d\s+\d/.test(s) || !/[\d)%]\s*[-+*\/^%(]/.test(s)) return null
+    const parts = s.match(/\d+(\.\d+)?|\.\d+|[-+*\/^%()]/g)
+    if (!parts || parts.join("") !== s.replace(/\s/g, "")) return null
+    let i = 0, ok = true
+    function level() {
+        let left = product().value
+        while (parts[i] === "+" || parts[i] === "-") {
+            const minus = parts[i++] === "-", right = product(), value = right.percent ? left * right.value : right.value
+            left = minus ? left - value : left + value
+        }
+        return left
+    }
+    // "200 + 15 %" adds 15 % of 200; elsewhere "15 %" is 0.15.
+    function product() {
+        const first = signed()
+        let value = first.value, alone = true
+        while (parts[i] === "*" || parts[i] === "/" || parts[i] === "(") {
+            const divide = parts[i] === "/"
+            if (parts[i] !== "(") i++
+            const next = signed().value
+            value = divide ? value / next : value * next; alone = false
+        }
+        return {value: value, percent: alone && first.percent}
+    }
+    function signed() { if (parts[i] === "-") { i++; const r = signed(); return {value: -r.value, percent: r.percent} } if (parts[i] === "+") i++; return power() }
+    function power() { const base = atom(); if (parts[i] !== "^") return base; i++; return {value: Math.pow(base.value, signed().value), percent: false} }
+    function atom() {
+        let value = 0
+        if (parts[i] === "(") { i++; value = level(); if (parts[i++] !== ")") ok = false }
+        else if (/\d/.test(parts[i] || "")) value = parseFloat(parts[i++])
+        else ok = false
+        let percent = false
+        while (ok && parts[i] === "%") { i++; value /= 100; percent = true }
+        return {value: value, percent: percent}
+    }
+    const value = level()
+    return ok && i === parts.length && isFinite(value) ? String(parseFloat(value.toPrecision(12))) : null
+}
+
+// ---- Memory of the rows: their space, order and views survive a restart of the bar, of Chrome or
+// of the computer. Finds which open rows are the remembered ones; `known` rows are left alone.
+function recall(rows, items, known) {
+    const left = rows.slice(), found = {}
+    const same = (r, i) => r.kind === i.kind && (i.kind === "tab" ? r.url === i.url : r.app === i.app)
+    const look = test => { for (const i of items) if (!known[i.key] && !found[i.key]) { const at = left.findIndex(r => same(r, i) && test(r, i)); if (at >= 0) found[i.key] = left.splice(at, 1)[0] } }
+    look((r, i) => r.key === i.key)
+    look(() => true)
+    return {left: left, found: found}
+}
+
+// What is kept of the open rows. Floating windows are dialogs: they do not come back.
+function snapshot(items, homes, clients) {
+    const byAddress = {}
+    for (const c of clients) byAddress[c.address] = c
+    return items.filter(i => i.kind === "tab" ? i.url && i.url.length < 4096 : byAddress[i.address] && !byAddress[i.address].floating).map((i, n) => {
+        const r = {key: i.key, kind: i.kind, n: n, home: homes[i.key] || ""}
+        if (i.kind === "tab") r.url = i.url; else r.app = i.app
+        if (i.view === null) return r
+        // Together with others: the first one also remembers how the width is shared.
+        r.view = i.view
+        const panes = clients.filter(c => c.workspace.id === i.view && !c.floating).sort((a, b) => a.at[0] - b.at[0])
+        const width = panes.length < 2 ? 0 : Math.max.apply(null, panes.map(c => c.at[0] + c.size[0])) - panes[0].at[0]
+        if (width > 0 && i.block === "first") r.ratio = Math.round(panes[0].size[0] / width * 10000) / 10000
+        return r
+    })
+}
+
+// Views to build again: pairs to put together, left to right.
+function joins(placed) {
+    const views = {}, pairs = []
+    for (const key of Object.keys(placed)) if (placed[key].view !== undefined) (views[placed[key].view] = views[placed[key].view] || []).push({key: key, n: placed[key].n, ratio: placed[key].ratio})
+    for (const v of Object.keys(views)) {
+        const list = views[v].sort((a, b) => a.n - b.n)
+        for (let i = 1; i < list.length; i++) pairs.push({left: list[i - 1].key, right: list[i].key, ratio: i === list.length - 1 ? list[0].ratio : undefined})
+    }
+    return pairs
+}
+
+// ---- Battery -------------------------------------------------------------------------
+// One warning for each step down, forgotten once plugged in.
+function batteryStep(charge, unplugged, warned) {
+    if (!unplugged) return {warned: 100, step: 0}
+    const step = [3, 5, 15].find(s => charge <= s) || 0
+    return step && step < warned ? {warned: step, step: step} : {warned: warned, step: 0}
+}
+function duration(seconds) {
+    const m = Math.round(seconds / 60)
+    return m < 1 ? "" : m < 60 ? m + " min" : Math.floor(m / 60) + " h" + (m % 60 ? " " + (m % 60 < 10 ? "0" : "") + m % 60 : "")
+}
+// "charging", "held" (plugged in, nothing left to charge) or "battery".
+function batteryState(unplugged, status) { return unplugged ? "battery" : status === "Charging" ? "charging" : "held" }

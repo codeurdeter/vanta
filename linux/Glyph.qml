@@ -4,7 +4,6 @@ import QtQuick
 MouseArea {
     id: area
     property string glyph
-    property string tip: ""
     property string badge: ""
     property bool on: false
     property int size: 12
@@ -12,8 +11,6 @@ MouseArea {
     implicitWidth: 28
     implicitHeight: 28
     hoverEnabled: true
-    onContainsMouseChanged: if (tip) containsMouse ? Tip.show(tip, area) : Tip.hide(area)
-    onPressed: Tip.hide(area)
     Text {
         anchors.centerIn: parent
         text: area.glyph

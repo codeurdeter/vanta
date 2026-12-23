@@ -8,6 +8,8 @@ MouseArea {
     property string icon: ""
     property string value: ""
     property int reserve: 0
+    // 0 to 1: how pale the icon is.
+    property real faint: 0
     property bool on: false
     property bool centered: false
     implicitHeight: 28
@@ -21,7 +23,7 @@ MouseArea {
         horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
         text: area.glyph
         font { family: "Font Awesome 6 Free"; styleName: "Solid"; weight: Font.Black; pixelSize: 12 }
-        color: area.ink
+        color: area.ink; opacity: 1 - .75 * Math.max(0, Math.min(1, area.faint))
     }
     Icon {
         id: picture

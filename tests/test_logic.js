@@ -97,17 +97,6 @@ test('shortcut help comes from the described binds', () => {
     [{text:'Onglet',keys:'Super ↑ ↓'},{text:'Écran',keys:'Super Shift PrtSc'},{text:'Onglet n°',keys:'Super 1…3'}]);
 });
 
-test('date and time: choices, free format, own day names', () => {
-  const p = L.clockParts('ddd d MMM HH:mm');
-  assert.deepEqual(plain(p),{day:'ddd',date:'d MMM',year:false,seconds:false,half:false});
-  for (const f of ['ddd d MMM HH:mm','dddd d MMMM yyyy HH:mm:ss','dd/MM/yyyy h:mm:ss AP','HH:mm','yyyy HH:mm']) assert.equal(L.clockFormat(L.clockParts(f)),f);
-  const tuesday = new Date(2026,11,22), echo = (d,f) => f, names = ['Lu','Ma','Me','Je','Ve','Sa',"D'"];
-  assert.equal(L.clockText(tuesday,"dddd 'ddd' HH",names,echo),"'Ma' 'ddd' HH");
-  assert.equal(L.clockText(new Date(2026,11,27),'ddd',names,echo),"'D"+"''"+"'");
-  assert.equal(L.clockText(tuesday,'dddd',[],echo),'dddd');
-  assert.equal(L.sevenNames('a,b,c,d,e,f,g').length,7);
-  assert.equal(L.sevenNames('a,b').length,0);
-});
 
 test('a pin stays with its tab wherever the tab goes', () => {
   const pin = (id,url) => ({id,url,name:id}), page = (id,url) => ({id,url});
@@ -127,4 +116,39 @@ test('a pin stays with its tab wherever the tab goes', () => {
   assert.deepEqual(plain(L.linkPins([...pins,pin('e','https://discord.com/z')],[page(8,'https://discord.com/q'),page(9,'https://web.whatsapp.com/y')],{},true)),{d:8,w:9,e:null});
   // pinning one of two identical pages
   assert.deepEqual(plain(L.linkPins([pins[0]],[page(1,pins[0].url),page(5,pins[0].url)],{},false,{tab:5})),{d:5});
+});
+test('sums are read, everything else stays a search', () => {
+  for (const [q,v] of [['12*1.2','14.4'],['2+3*4','14'],['(2+3)*4','20'],['2(3+4)','14'],['200+15%','230'],['200*15%','30'],['1,5 + 1,5','3'],['2^3^2','512'],['-2^2','-4'],['3x4','12'],['0.1+0.2','0.3'],['=8/4','2'],['10-3-2','5'],['50%','0.5']]) assert.equal(L.sum(q),v,q);
+  for (const q of ['2024-12-23','23/12/2024','127.0.0.1','06 12 34 56 78','42','abc','1/0','2+','(2+3','-5','c++','','3 4','alert(1)']) assert.equal(L.sum(q),null,q);
+  assert.deepEqual(plain(L.choices('12*1.2',[],[],[],[])).map(r => r.kind),['sum','web']);
+});
+test('projects open first by name, other files come after the search', () => {
+  const files=[{name:'vantaos',path:'/h/vantaos',project:true},{name:'my-vanta.txt',path:'/h/my-vanta.txt'}];
+  assert.deepEqual(plain(L.choices('vanta',[],[],[],files)).map(r => r.key),['f/h/vantaos','web','f/h/my-vanta.txt']);
+  assert.equal(L.choices('vantaos.com',[],[],[],files)[0].kind,'web');
+});
+test('remembered rows are found again by identity, then by page', () => {
+  const t=(key,url) => ({key,kind:'tab',url}), rows=[{key:'t1',kind:'tab',url:'a',home:'x',n:0},{key:'t2',kind:'tab',url:'a',home:'y',n:1},{key:'w1',kind:'window',app:'foot',home:'y',n:2}];
+  let r=plain(L.recall(rows,[t('t2','a'),t('t1','a')],{}));
+  assert.equal(r.found.t1.home,'x'); assert.equal(r.found.t2.home,'y'); assert.equal(r.left.length,1);
+  // After a restart every identity is new.
+  r=plain(L.recall(rows,[t('t9','a'),{key:'w7',kind:'window',app:'foot'},t('t5','b')],{}));
+  assert.equal(r.found.t9.home,'x'); assert.equal(r.found.w7.home,'y'); assert.equal(r.found.t5,undefined); assert.deepEqual(r.left.map(x => x.key),['t2']);
+  // Undoing a close never takes a page that was already there.
+  assert.deepEqual(plain(L.recall([rows[0]],[t('t8','a')],{t8:true})).found,{});
+});
+test('views and their width are remembered', () => {
+  const clients=[{...foot('0x1',5,0,240),size:[600,800]},{...foot('0x2',5,1,840),size:[200,800]},{...foot('0x3',6,2,240),size:[800,800],floating:true}];
+  const items=L.buildItems([],[],clients,{},[]), rows=plain(L.snapshot(items,{w0x1:'dev'},clients));
+  assert.deepEqual(rows.map(r => [r.key,r.home,r.view,r.ratio]),[['w0x1','dev',5,.75],['w0x2','',5,undefined]]);
+  assert.deepEqual(plain(L.joins({a:rows[1],b:rows[0],c:{n:4}})),[{left:'b',right:'a',ratio:.75}]);
+});
+test('battery warnings come once for each step', () => {
+  assert.deepEqual(plain(L.batteryStep(15,true,100)),{warned:15,step:15});
+  assert.deepEqual(plain(L.batteryStep(12,true,15)),{warned:15,step:0});
+  assert.deepEqual(plain(L.batteryStep(5,true,15)),{warned:5,step:5});
+  assert.deepEqual(plain(L.batteryStep(4,true,100)),{warned:5,step:5});
+  assert.deepEqual(plain(L.batteryStep(4,false,5)),{warned:100,step:0});
+  assert.deepEqual([L.duration(4000),L.duration(300),L.duration(3600),L.duration(0)],['1 h 07','5 min','1 h','']);
+  assert.deepEqual([L.batteryState(false,'Charging'),L.batteryState(false,'Not charging'),L.batteryState(true,'Discharging')],['charging','held','battery']);
 });

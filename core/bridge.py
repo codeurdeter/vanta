@@ -56,7 +56,7 @@ class Bridge:
                         if not 0<n<=65536: return self.reply(413)
                         body=json.loads(self.rfile.read(n))
                         op=body.pop('op')
-                        if op in {'pin_tab','unpin','rename_pin','reorder_pin','set_bar','pin_icon','count_app','set_clock','save_workspace','delete_workspace'}:
+                        if op in {'pin_tab','unpin','rename_pin','reorder_pin','set_bar','pin_icon','count_app','set_clock','set_spaces','save_workspace','delete_workspace'}:
                             with bridge.cv:
                                 bridge.settings.apply(op,body,bridge.tabs)
                                 bridge.revision+=1; bridge.cv.notify_all()
