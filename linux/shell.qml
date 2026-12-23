@@ -988,7 +988,7 @@ ShellRoot {
     onPageChanged: {
         pendingPower = ""
         if (page !== "") paged = true
-        if (page === "settings") { zoomList.running = true; if (personal) { statusPoll.running = true; keyRead.running = true } }
+        if (page === "settings") { zoomList.running = true; if (personal) ask("status") }
         if (page === "keys") hypr.ask("j/binds", text => { try { shortcuts = Logic.shortcuts(JSON.parse(text)) } catch(e) {} })
     }
     // Reload turns into a cross while the page loads, as in Chrome. It does so at once, before Chrome says so.
@@ -1209,12 +1209,7 @@ ShellRoot {
     property var shortcuts: []
 
     property int brightness: -1
-    Process {
-        id: light; running: root.personal; command: ["brightnessctl", "-m", "-c", "backlight"]
-        stdout: StdioCollector { onStreamFinished: { const f = text.trim().split(","); if (f.length < 5) return; root.brightness = parseInt(f[3]); lightFile.path = "/sys/class/backlight/" + f[0] + "/brightness" } }
-    }
-    Process { id: lightSet; running: root.brightness >= 0; stdinEnabled: true; command: ["sh", "-c", "while read -r v; do brightnessctl -q -c backlight set \"$v%\"; done"] }
-    function setLight(v) { brightness = v; lightSet.write(Math.round(v) + "\n") }
+    function setLight(v) { brightness = v; ask("light", {value: Math.round(v)}) }
     // Keys of the keyboard: the same steps as the strips, down to 1 %, then silence.
     function nudgeLight(by) { if (brightness >= 0) setLight(Math.max(1, Math.min(100, Logic.stepped(brightness, by, 5)))) }
     function nudgeSound(by) {
@@ -1225,17 +1220,14 @@ ShellRoot {
         if (by < 0 && now <= 1) { a.muted = true; return }
         a.volume = Math.max(1, Math.min(100, Logic.stepped(now, by, 5))) / 100
     }
-    FileView { id: lightFile; path: ""; watchChanges: true; onFileChanged: lightRead.restart() }
-    Timer { id: lightRead; interval: 60; onTriggered: light.running = true }
-
     // Light under the keys, when the keyboard has one: {device, value, max}
     property var keyLight: null
-    Process { id: keyRead; running: root.personal; command: ["sh", "-c", "brightnessctl -m -l -c leds 2>/dev/null | grep -m1 kbd_backlight"]; stdout: StdioCollector { onStreamFinished: { const f = text.trim().split(","); if (f.length >= 5 && f[4] > 0) root.keyLight = {device: f[0], value: parseInt(f[2]), max: parseInt(f[4])} } } }
-    function setKeyLight(v) { if (!keyLight) return; keyLight = Object.assign({}, keyLight, {value: v}); run(["brightnessctl", "-q", "-d", keyLight.device, "set", String(v)]) }
+    function setKeyLight(v) { if (!keyLight) return; keyLight = Object.assign({}, keyLight, {value: v}); ask("keys", {value: v}) }
 
     // ---- System ------------------------------------------------------------------------
     property bool sizing: false
     // Up to half of the screen.
+    readonly property bool wide: !!panel.screen && panel.width > panel.screen.width / 4
     readonly property real barMost: Math.max(240, Math.round((panel.screen ? panel.screen.width : 1280) / 2))
     function sizeBar(w) {
         if (expanded !== w >= 110) { page = ""; endEdit(); expanded = w >= 110 }
@@ -1270,19 +1262,31 @@ ShellRoot {
     // Wakes up every second only when seconds are shown.
     SystemClock { id: clock; precision: /s/.test(root.clockFormat.replace(/'[^']*'/g, "")) ? SystemClock.Seconds : SystemClock.Minutes }
 
-    Process { id: bridge; command: ["python3", Quickshell.env("VANTA_BRIDGE_SCRIPT")]; running: true; onExited: bridgeRestart.restart() }
-    Timer { id: bridgeRestart; interval: 1000; onTriggered: bridge.running = true }
+    // One small program does everything outside of the drawing: the link with Chrome, the light, the state of the
+    // system, the icons of old programs. Not built yet, the link alone works, in Python.
+    Process {
+        id: service
+        command: ["sh", "-c", 'for f in "$0/bin/vanta-service" "$0/service/target/release/vanta-service"; do [ -x "$f" ] && exec "$f"; done; exec python3 "$0/core/bridge.py"', Quickshell.shellDir + "/.."]
+        running: true; stdinEnabled: true
+        stdout: SplitParser { onRead: line => root.served(line) }
+        onExited: { root.oldTray = []; serviceRestart.restart() }
+    }
+    Timer { id: serviceRestart; interval: 1000; onTriggered: service.running = true }
+    function ask(op, data) { service.write(JSON.stringify(Object.assign({op: op}, data || {})) + "\n") }
+    function served(line) {
+        let m
+        try { m = JSON.parse(line) } catch(e) { return console.warn(e) }
+        if (m.tray) oldTray = m.tray.filter(i => i.icon)
+        if (m.light !== undefined && m.light !== null) brightness = m.light
+        if (m.keys) keyLight = m.keys
+        if (m.status) status = m.status
+    }
     property string windowsText: ""
     function readWindows() {
         hypr.ask("j/clients", text => {
             if (text === windowsText) return
             try { windows = trayMenus(JSON.parse(text)); windowsText = text; refresh(); welcome(); pushOut(); settleFloats() } catch(e) { console.warn(e) }
         })
-    }
-    Process {
-        id: statusPoll
-        command: ["vanta-status"]
-        stdout: StdioCollector { onStreamFinished: { try { root.status = JSON.parse(text) } catch(e) {} } }
     }
     Process {
         id: zoomList
@@ -1318,7 +1322,7 @@ ShellRoot {
     Timer { id: wmDebounce; interval: 4; onTriggered: root.readWindows() }
     Timer { interval: wmEvents.connected ? 30000 : 3000; running: true; repeat: true; triggeredOnStart: true; onTriggered: { if (!wmEvents.connected) wmEvents.connected = true; wmDebounce.restart(); if (!terminalPoll.running) terminalPoll.running = true } }
     // Sensors and network are only read while the settings are open.
-    Timer { interval: 3000; running: root.personal && root.page === "settings"; repeat: true; onTriggered: if (!statusPoll.running) statusPoll.running = true }
+    Timer { interval: 3000; running: root.personal && root.page === "settings"; repeat: true; onTriggered: root.ask("status") }
 
     IpcHandler {
         target: "vanta"
@@ -1854,9 +1858,10 @@ ShellRoot {
                 active: root.personal; visible: root.expanded && !!item && item.shown.length > 0
                 sourceComponent: Media { inSight: p => !!root.lowItem && root.playerItem(p) === root.lowItem; onOpened: player => root.openPlayer(player); onTyping: on => root.typing(on); tabOf: p => { const i = root.playerItem(p); return i && i.kind === "tab" ? root.tabs.find(t => t.id === i.id) || null : null }; onSounded: (tab, volume, mute) => root.setSound(tab, volume, mute) }
             }
-            // Always there: brightness and sound
-            Stack {
+            // Always there: brightness and sound. In a bar wider than a quarter of the screen, on one line, sound on the left.
+            Cells {
                 id: levels
+                down: !root.wide; backwards: root.wide
                 visible: root.expanded && root.personal
                 Level { visible: root.brightness >= 0; glyph: root.kelvin === 6500 ? "\uf185" : "\uf186"; onTapped: root.night(root.kelvin === 6500 ? 3000 : 6500); value: Math.max(1, root.brightness); onTyping: on => root.typing(on); onPicked: v => root.setLight(v) }
                 Level {
@@ -2136,7 +2141,7 @@ ShellRoot {
         // Windows programs open on a double click, one click of the bar is enough.
         const p = source.mapToItem(null, source.width / 2, 0)
         if (button === Qt.RightButton) menuDue = Date.now()
-        service.write(JSON.stringify({op: "tray", id: t.id, button: button === Qt.LeftButton ? 1 : button === Qt.RightButton ? 3 : 2, x: Math.round(screenOf.x + p.x), y: Math.round(screenOf.y + p.y), times: button === Qt.LeftButton ? 2 : 1}) + "\n")
+        ask("tray", {id: t.id, button: button === Qt.LeftButton ? 1 : button === Qt.RightButton ? 3 : 2, x: Math.round(screenOf.x + p.x), y: Math.round(screenOf.y + p.y), times: button === Qt.LeftButton ? 2 : 1})
     }
     // The menu of such a program, in the one of the bar.
     property var trayFrom: null
@@ -2156,15 +2161,7 @@ ShellRoot {
         return list.filter(w => !menus[w.address])
     }
     readonly property bool usesX: windows.some(w => !!w.xwayland)
-    onUsesXChanged: if (usesX) service.write('{"op":"x11"}\n')
-    Process {
-        id: service
-        command: ["sh", "-c", 'for f in "$0/bin/vanta-service" "$0/service/target/release/vanta-service"; do [ -x "$f" ] && exec "$f"; done; exec sleep infinity', Quickshell.shellDir + "/.."]
-        running: root.personal; stdinEnabled: true
-        stdout: SplitParser { onRead: line => { try { const m = JSON.parse(line); if (m.tray) root.oldTray = m.tray.filter(i => i.icon) } catch(e) { console.warn(e) } } }
-        onExited: { root.oldTray = []; serviceRestart.restart() }
-    }
-    Timer { id: serviceRestart; interval: 2000; onTriggered: service.running = true }
+    onUsesXChanged: if (usesX) ask("x11")
 
     // ---- Right-click menu --------------------------------------------------------------
     function openMenu(item, source) { menuItem = item; menu.at = source.mapToItem(null, 0, 0).y; menu.visible = true }

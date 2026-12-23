@@ -6,7 +6,9 @@ Item {
     id: cells
     property real share: 1
     property bool down: false
-    readonly property var blocks: { const out = []; for (let i = 0; i < children.length; i++) if (!(children[i] instanceof Repeater) && children[i].visible && (children[i].share || children[i].own || children[i].implicitWidth > 0)) out.push(children[i]); return out }
+    // The last one first.
+    property bool backwards: false
+    readonly property var blocks: { const out = []; for (let i = 0; i < children.length; i++) if (!(children[i] instanceof Repeater) && children[i].visible && (children[i].share || children[i].own || children[i].implicitWidth > 0)) out.push(children[i]); return backwards ? out.reverse() : out }
     implicitHeight: { const all = blocks.map(b => Px.at(b.implicitHeight)); return down ? all.reduce((a, b) => a + b + Px.gap, -Px.gap) : Math.max.apply(null, all.concat([0])) }
     readonly property var plan: {
         if (down) { let y = 0; return blocks.map(b => { const h = Px.at(b.implicitHeight), p = {b: b, x: 0, y: y, w: width, h: h}; y += h + Px.gap; return p }) }

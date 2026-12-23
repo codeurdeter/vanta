@@ -6,6 +6,7 @@ description = "Everything the bar needs from the system, in one small program"
 
 [dependencies]
 serde_json = "1"
+rustix = { version = "1", features = ["fs", "process"] }
 x11rb = { version = "0.13", features = ["composite", "damage"] }
 
 [profile.release]

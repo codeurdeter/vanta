@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$PWD
 [[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]] || { echo 'Start inside Hyprland.' >&2; exit 1; }
-for cmd in python3 hyprctl; do command -v "$cmd" >/dev/null || { echo "Missing: $cmd" >&2; exit 1; }; done
+for cmd in python3 hyprctl od; do command -v "$cmd" >/dev/null || { echo "Missing: $cmd" >&2; exit 1; }; done
 qs=$(command -v qs || command -v quickshell)
 data=${XDG_CONFIG_HOME:-$HOME/.config}/vanta
 install -d -m700 "$data"
@@ -21,8 +21,7 @@ fi
 install -d -m700 "${XDG_STATE_HOME:-$HOME/.local/state}/vanta"
 export VANTA_KEEP_FULLSCREEN=${VANTA_KEEP_FULLSCREEN:-1}
 export VANTA_SETTINGS_PATH="$data/settings.json"
-export VANTA_BRIDGE_SCRIPT="$root/core/bridge.py"
-export VANTA_UI_TOKEN=$(python3 -c 'import secrets; print(secrets.token_hex(32))')
+export VANTA_UI_TOKEN=$(od -An -N32 -v -tx1 /dev/urandom | tr -d ' \n')
 # The compositor closes its socket after every answer, which Quickshell reports as an error.
 export QT_LOGGING_RULES="quickshell.io.socket.warning=false${QT_LOGGING_RULES:+;$QT_LOGGING_RULES}"
 exec "$qs" -p "$root/linux/shell.qml"
