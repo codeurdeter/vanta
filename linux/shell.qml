@@ -1423,7 +1423,7 @@ ShellRoot {
                     if (!active) return Qt.callLater(() => { if (root.paged && root.page === "" && !root.editing) root.endEdit() })
                     const p = point.pressPosition, f = catcher.Window.activeFocusItem, q = f ? f.mapFromItem(catcher, p.x, p.y) : null
                     if (root.editing && q && !(q.x >= 0 && q.y >= 0 && q.x < f.width && q.y < f.height) && (f.loose || root.page === "" && !root.choosing)) { if (root.page === "") root.paged = true; root.editing = false; keepFocus.forceActiveFocus() }
-                    if (root.page !== "" && p.y < sheet.mapToItem(null, 0, 0).y) root.page = ""
+                    if (root.page !== "" && p.y > foot.height && p.y < sheet.mapToItem(null, 0, 0).y) root.page = ""
                 }
             }
         }
@@ -1434,7 +1434,105 @@ ShellRoot {
             id: head
             width: parent.width - Px.gap
 
-            // The most used actions, in the corner of the screen: five equal cells that never move.
+            // Date, state and tools, always on one line: the date gives up its last words when room is short.
+            // Light and sound open their strip on the left of their button, over the rest of the line.
+            Cells {
+                id: foot
+                width: parent.width
+                readonly property bool open: root.slide !== ""
+                // A little larger than the rest; narrower when the bar is.
+                readonly property int cell: !root.expanded ? 28 : panel.width < 320 ? 30 : 36
+                readonly property int tall: root.expanded ? 36 : 22
+                down: !root.expanded
+                HoverHandler { id: footOver }
+                Level {
+                    id: lightStrip
+                    visible: root.slide === "light"
+                    // Night light.
+                    glyph: root.kelvin === 6500 ? "\uf186" : "\uf185"; onTapped: root.night(root.kelvin === 6500 ? 3000 : 6500)
+                    value: Math.max(1, root.brightness); onPicked: v => { root.setLight(v); slideEnd.restart() }
+                    onTyping: on => { root.slideTyping = on; root.typing(on); slideEnd.restart() }
+                }
+                Level {
+                    id: soundStrip
+                    readonly property var audio: root.sink ? root.sink.audio : null
+                    visible: root.slide === "sound"
+                    // The sound of each application.
+                    glyph: "\uf141"; onTapped: { root.slide = ""; root.show("sound") }
+                    off: !!audio && audio.muted; value: audio ? audio.volume * 100 : 0
+                    onPicked: v => { audio.muted = false; audio.volume = v / 100; slideEnd.restart() }
+                    onTyping: on => { root.slideTyping = on; root.typing(on); slideEnd.restart() }
+                }
+                MouseArea {
+                    id: dateHit
+                    visible: !foot.open
+                    property real share: 1
+                    implicitHeight: foot.tall; hoverEnabled: true
+                    onClicked: root.show("clock")
+                    Rectangle { anchors.fill: parent; color: root.page === "clock" ? "#2b2b33" : dateHit.containsMouse ? "#212127" : "#1c1c21" }
+                    FontMetrics { id: dateSize; font.pixelSize: 14 }
+                    Text {
+                        anchors.fill: parent; leftPadding: root.expanded ? 8 : 0; horizontalAlignment: root.expanded ? Text.AlignLeft : Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight
+                        text: root.expanded ? Logic.shorter(root.clockText, dateHit.width - 10, t => dateSize.advanceWidth(t)) : Qt.formatDateTime(clock.date, "HH:mm"); textFormat: Text.PlainText
+                        color: dateHit.containsMouse || root.page === "clock" ? "#ffffff" : root.ink; font { pixelSize: root.expanded ? 14 : 10; features: ({tnum: 1}) }
+                    }
+                }
+                // One block of their own: what comes later stays at this place.
+                Cells {
+                    property real own: root.tray.length * foot.cell + (root.tray.length - 1) * Px.gap
+                    visible: root.tray.length > 0 && !foot.open; share: 0; down: foot.down
+                    Repeater {
+                        model: ScriptModel { values: root.tray; objectProp: "key" }
+                        delegate: MouseArea {
+                            id: trayCell
+                            required property var modelData
+                            implicitWidth: foot.cell; implicitHeight: foot.tall; hoverEnabled: true
+                            acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
+                            onClicked: mouse => root.trayPress(modelData, mouse.button, trayCell)
+                            Rectangle { anchors.fill: parent; color: trayCell.pressed ? "#3a3a42" : trayCell.containsMouse ? "#2b2b33" : "#1c1c21" }
+                            Icon { anchors.centerIn: parent; width: 18; height: 18; sourceSize: Qt.size(32, 32); source: trayCell.modelData.icon }
+                        }
+                    }
+                }
+                MouseArea {
+                    id: chargeHit
+                    readonly property color ink: root.page === "battery" || containsMouse || root.unplugged && root.charge <= 15 ? "#ffffff" : "#8b8b94"
+                    visible: root.hasBattery && !foot.open; hoverEnabled: true
+                    implicitHeight: foot.tall; implicitWidth: Math.max(foot.cell, chargeRow.implicitWidth + 8)
+                    onClicked: root.show("battery")
+                    Rectangle { anchors.fill: parent; color: root.page === "battery" ? "#2b2b33" : chargeHit.containsMouse ? "#212127" : "#1c1c21" }
+                    Row {
+                        id: chargeRow
+                        anchors.centerIn: parent
+                        spacing: 2
+                        // Held at its limit, the plug alone says it all.
+                        Text { visible: root.powerState === "held"; anchors.verticalCenter: parent.verticalCenter; text: "\uf1e6"; color: "#d4d4da"; font { family: "Font Awesome 6 Free"; styleName: "Solid"; weight: Font.Black; pixelSize: root.expanded ? 15 : 12 } }
+                        // The level is the picture, the number is written on it.
+                        Item {
+                            visible: root.powerState !== "held"; anchors.verticalCenter: parent.verticalCenter; width: 25; height: 13
+                            Rectangle { width: 23; height: 13; color: "transparent"; border { width: 1; color: chargeHit.ink } }
+                            Rectangle { x: 23; y: 4; width: 2; height: 5; color: chargeHit.ink }
+                            Rectangle { x: 2; y: 2; height: 9; width: Math.max(1, Math.round(19 * Math.min(100, root.charge) / 100)); color: "#4a4a53" }
+                            Row {
+                                x: Math.round((23 - width) / 2); height: 13; spacing: 1
+                                Text { visible: root.powerState === "charging"; height: 13; verticalAlignment: Text.AlignVCenter; text: "\uf0e7"; color: "#ffffff"; font { family: "Font Awesome 6 Free"; styleName: "Solid"; weight: Font.Black; pixelSize: 7 } }
+                                Text { height: 13; verticalAlignment: Text.AlignVCenter; text: root.charge; color: "#ffffff"; font { pixelSize: 9; weight: Font.Bold; features: ({tnum: 1}) } }
+                            }
+                        }
+                    }
+                }
+                Tool { visible: root.personal && !foot.open; implicitWidth: foot.cell; size: root.expanded ? 15 : 12; glyph: root.quiet ? "\uf1f6" : "\uf0f3"; badge: root.notes.length || ""; on: root.page === "notes" || root.notes.length > 0; onClicked: root.show("notes") }
+                Tool { visible: root.expanded && root.personal && !foot.open; implicitWidth: foot.cell; size: root.expanded ? 15 : 12; glyph: "\uf0ea"; on: root.page === "clipboard"; onClicked: root.show("clipboard") }
+                SlideTool { implicitWidth: foot.cell; implicitHeight: foot.tall; what: "light"; strip: lightStrip; visible: root.expanded && root.personal && root.brightness >= 0; glyph: root.kelvin === 6500 ? "\uf185" : "\uf186"; onOther: root.night(root.kelvin === 6500 ? 3000 : 6500); onStep: by => root.nudgeLight(by) }
+                SlideTool { implicitWidth: foot.cell; implicitHeight: foot.tall; what: "sound"; strip: soundStrip; visible: root.expanded && root.personal && !!soundStrip.audio; glyph: !soundStrip.audio || soundStrip.audio.muted ? "\uf6a9" : soundStrip.audio.volume < .34 ? "\uf026" : soundStrip.audio.volume < .67 ? "\uf027" : "\uf028"; onOther: soundStrip.audio.muted = !soundStrip.audio.muted; onStep: by => root.nudgeSound(by) }
+                // Folded, there is no room for a strip: only the night light.
+                Tool { visible: !root.expanded || !root.personal || root.brightness < 0; implicitWidth: foot.cell; size: root.expanded ? 15 : 12; glyph: "\uf186"; on: root.kelvin !== 6500; onClicked: root.night(root.kelvin === 6500 ? 3000 : 6500) }
+                Tool { implicitWidth: foot.cell; size: root.expanded ? 15 : 12; glyph: "\uf1de"; on: root.page === "settings"; onClicked: root.show("settings") }
+                // Folding is in the settings; unfolding has to be here.
+                Tool { visible: !root.expanded; implicitWidth: foot.cell; size: root.expanded ? 15 : 12; glyph: "\uf101"; onClicked: root.toggle() }
+            }
+            Item { width: 1; height: Px.gap }
+            // The most used actions, under it: five equal cells that never move.
             // This page on the left, something new on the right.
             Grid {
                 id: cells
@@ -1725,7 +1823,7 @@ ShellRoot {
                 id: sheet
                 visible: root.expanded && root.page !== ""
                 // The page at the bottom leaves its place when there is not enough of it.
-                readonly property real others: foot.height + (player.visible ? player.height + Px.gap : 0) + (zone.visible ? zone.height + Px.gap : 0) + (undo.visible ? undo.height + Px.gap : 0) + (cards.visible ? cards.height + Px.gap : 0) + Px.gap * 4
+                readonly property real others: (player.visible ? player.height + Px.gap : 0) + (zone.visible ? zone.height + Px.gap : 0) + (undo.visible ? undo.height + Px.gap : 0) + (cards.visible ? cards.height + Px.gap : 0) + Px.gap * 4
                 readonly property real most: Px.at(Math.min(panel.height * .76, body.height - others))
                 readonly property real wanted: sheetPage.item ? sheetPage.item.implicitHeight : 0
                 height: Px.at(Math.min(wanted, most))
@@ -1901,102 +1999,6 @@ ShellRoot {
                 id: player
                 active: root.personal; visible: root.expanded && !!item && item.shown.length > 0
                 sourceComponent: Media { inSight: p => !!root.lowItem && root.playerItem(p) === root.lowItem; onOpened: player => root.openPlayer(player); onTyping: on => root.typing(on); tabOf: p => { const i = root.playerItem(p); return i && i.kind === "tab" ? root.tabs.find(t => t.id === i.id) || null : null }; onSounded: (tab, volume, mute) => root.setSound(tab, volume, mute) }
-            }
-            // Date, state and tools, always on one line: the date gives up its last words when room is short.
-            // Light and sound open their strip on the left of their button, over the rest of the line.
-            Cells {
-                id: foot
-                readonly property bool open: root.slide !== ""
-                // A little larger than the rest; narrower when the bar is.
-                readonly property int cell: !root.expanded ? 28 : panel.width < 320 ? 30 : 36
-                readonly property int tall: root.expanded ? 36 : 22
-                down: !root.expanded
-                HoverHandler { id: footOver }
-                Level {
-                    id: lightStrip
-                    visible: root.slide === "light"
-                    // Night light.
-                    glyph: root.kelvin === 6500 ? "\uf186" : "\uf185"; onTapped: root.night(root.kelvin === 6500 ? 3000 : 6500)
-                    value: Math.max(1, root.brightness); onPicked: v => { root.setLight(v); slideEnd.restart() }
-                    onTyping: on => { root.slideTyping = on; root.typing(on); slideEnd.restart() }
-                }
-                Level {
-                    id: soundStrip
-                    readonly property var audio: root.sink ? root.sink.audio : null
-                    visible: root.slide === "sound"
-                    // The sound of each application.
-                    glyph: "\uf141"; onTapped: { root.slide = ""; root.show("sound") }
-                    off: !!audio && audio.muted; value: audio ? audio.volume * 100 : 0
-                    onPicked: v => { audio.muted = false; audio.volume = v / 100; slideEnd.restart() }
-                    onTyping: on => { root.slideTyping = on; root.typing(on); slideEnd.restart() }
-                }
-                MouseArea {
-                    id: dateHit
-                    visible: !foot.open
-                    property real share: 1
-                    implicitHeight: foot.tall; hoverEnabled: true
-                    onClicked: root.show("clock")
-                    Rectangle { anchors.fill: parent; color: root.page === "clock" ? "#2b2b33" : dateHit.containsMouse ? "#212127" : "#1c1c21" }
-                    FontMetrics { id: dateSize; font.pixelSize: 14 }
-                    Text {
-                        anchors.fill: parent; leftPadding: root.expanded ? 8 : 0; horizontalAlignment: root.expanded ? Text.AlignLeft : Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight
-                        text: root.expanded ? Logic.shorter(root.clockText, dateHit.width - 10, t => dateSize.advanceWidth(t)) : Qt.formatDateTime(clock.date, "HH:mm"); textFormat: Text.PlainText
-                        color: dateHit.containsMouse || root.page === "clock" ? "#ffffff" : root.ink; font { pixelSize: root.expanded ? 14 : 10; features: ({tnum: 1}) }
-                    }
-                }
-                // One block of their own: what comes later stays at this place.
-                Cells {
-                    property real own: root.tray.length * foot.cell + (root.tray.length - 1) * Px.gap
-                    visible: root.tray.length > 0 && !foot.open; share: 0; down: foot.down
-                    Repeater {
-                        model: ScriptModel { values: root.tray; objectProp: "key" }
-                        delegate: MouseArea {
-                            id: trayCell
-                            required property var modelData
-                            implicitWidth: foot.cell; implicitHeight: foot.tall; hoverEnabled: true
-                            acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
-                            onClicked: mouse => root.trayPress(modelData, mouse.button, trayCell)
-                            Rectangle { anchors.fill: parent; color: trayCell.pressed ? "#3a3a42" : trayCell.containsMouse ? "#2b2b33" : "#1c1c21" }
-                            Icon { anchors.centerIn: parent; width: 18; height: 18; sourceSize: Qt.size(32, 32); source: trayCell.modelData.icon }
-                        }
-                    }
-                }
-                MouseArea {
-                    id: chargeHit
-                    readonly property color ink: root.page === "battery" || containsMouse || root.unplugged && root.charge <= 15 ? "#ffffff" : "#8b8b94"
-                    visible: root.hasBattery && !foot.open; hoverEnabled: true
-                    implicitHeight: foot.tall; implicitWidth: Math.max(foot.cell, chargeRow.implicitWidth + 8)
-                    onClicked: root.show("battery")
-                    Rectangle { anchors.fill: parent; color: root.page === "battery" ? "#2b2b33" : chargeHit.containsMouse ? "#212127" : "#1c1c21" }
-                    Row {
-                        id: chargeRow
-                        anchors.centerIn: parent
-                        spacing: 2
-                        // Held at its limit, the plug alone says it all.
-                        Text { visible: root.powerState === "held"; anchors.verticalCenter: parent.verticalCenter; text: "\uf1e6"; color: "#d4d4da"; font { family: "Font Awesome 6 Free"; styleName: "Solid"; weight: Font.Black; pixelSize: root.expanded ? 15 : 12 } }
-                        // The level is the picture, the number is written on it.
-                        Item {
-                            visible: root.powerState !== "held"; anchors.verticalCenter: parent.verticalCenter; width: 25; height: 13
-                            Rectangle { width: 23; height: 13; color: "transparent"; border { width: 1; color: chargeHit.ink } }
-                            Rectangle { x: 23; y: 4; width: 2; height: 5; color: chargeHit.ink }
-                            Rectangle { x: 2; y: 2; height: 9; width: Math.max(1, Math.round(19 * Math.min(100, root.charge) / 100)); color: "#4a4a53" }
-                            Row {
-                                x: Math.round((23 - width) / 2); height: 13; spacing: 1
-                                Text { visible: root.powerState === "charging"; height: 13; verticalAlignment: Text.AlignVCenter; text: "\uf0e7"; color: "#ffffff"; font { family: "Font Awesome 6 Free"; styleName: "Solid"; weight: Font.Black; pixelSize: 7 } }
-                                Text { height: 13; verticalAlignment: Text.AlignVCenter; text: root.charge; color: "#ffffff"; font { pixelSize: 9; weight: Font.Bold; features: ({tnum: 1}) } }
-                            }
-                        }
-                    }
-                }
-                Tool { visible: root.personal && !foot.open; implicitWidth: foot.cell; size: root.expanded ? 15 : 12; glyph: root.quiet ? "\uf1f6" : "\uf0f3"; badge: root.notes.length || ""; on: root.page === "notes" || root.notes.length > 0; onClicked: root.show("notes") }
-                Tool { visible: root.expanded && root.personal && !foot.open; implicitWidth: foot.cell; size: root.expanded ? 15 : 12; glyph: "\uf0ea"; on: root.page === "clipboard"; onClicked: root.show("clipboard") }
-                SlideTool { implicitWidth: foot.cell; implicitHeight: foot.tall; what: "light"; strip: lightStrip; visible: root.expanded && root.personal && root.brightness >= 0; glyph: root.kelvin === 6500 ? "\uf185" : "\uf186"; onOther: root.night(root.kelvin === 6500 ? 3000 : 6500); onStep: by => root.nudgeLight(by) }
-                SlideTool { implicitWidth: foot.cell; implicitHeight: foot.tall; what: "sound"; strip: soundStrip; visible: root.expanded && root.personal && !!soundStrip.audio; glyph: !soundStrip.audio || soundStrip.audio.muted ? "\uf6a9" : soundStrip.audio.volume < .34 ? "\uf026" : soundStrip.audio.volume < .67 ? "\uf027" : "\uf028"; onOther: soundStrip.audio.muted = !soundStrip.audio.muted; onStep: by => root.nudgeSound(by) }
-                // Folded, there is no room for a strip: only the night light.
-                Tool { visible: !root.expanded || !root.personal || root.brightness < 0; implicitWidth: foot.cell; size: root.expanded ? 15 : 12; glyph: "\uf186"; on: root.kelvin !== 6500; onClicked: root.night(root.kelvin === 6500 ? 3000 : 6500) }
-                Tool { implicitWidth: foot.cell; size: root.expanded ? 15 : 12; glyph: "\uf1de"; on: root.page === "settings"; onClicked: root.show("settings") }
-                // Folding is in the settings; unfolding has to be here.
-                Tool { visible: !root.expanded; implicitWidth: foot.cell; size: root.expanded ? 15 : 12; glyph: "\uf101"; onClicked: root.toggle() }
             }
             }
         }
@@ -2211,7 +2213,7 @@ ShellRoot {
         for (const a in menus) if (!list.some(w => w.address === a)) delete menus[a]
         for (const w of list) if (w.xwayland && !menus[w.address] && Date.now() - menuDue < 1500 && !windows.some(o => o.address === w.address)) {
             menus[w.address] = true; menuDue = 0
-            dispatch(['hl.dsp.window.move({x=' + room.x + ',y=' + Math.max(room.y, room.y + room.h - w.size[1]) + ',' + win(w.address) + '})'])
+            dispatch(['hl.dsp.window.move({x=' + room.x + ',y=' + room.y + ',' + win(w.address) + '})'])
         }
         return list.filter(w => !menus[w.address])
     }
