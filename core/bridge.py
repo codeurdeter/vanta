@@ -9,6 +9,8 @@ class Bridge:
         self.ui_token=ui_token
         self.root=pathlib.Path(root); self.eid=(self.root/'extension-id').read_text().strip()
         self.settings=Settings(settings_path); self.revision=0
+        # The compositor hides Chrome's own tab strip through client-only fullscreen.
+        self.keep_fullscreen=os.environ.get('VANTA_KEEP_FULLSCREEN')=='1'
         self.tabs=[]; self.last=0; self.initialized=False; self.cv=threading.Condition(); self.commands=collections.deque(maxlen=64)
     def queue(self, op, **args):
         with self.cv:
@@ -18,9 +20,12 @@ class Bridge:
     def start(self):
         bridge=self
         class Handler(BaseHTTPRequestHandler):
+            # Each answer leaves in one packet. One request per connection on purpose: with reused
+            # connections, the unread body of a refused request could pass for the next request.
+            wbufsize=-1; disable_nagle_algorithm=True
             def log_message(self,*args): pass
             def reply(self,status,data=b'',mime='application/json'):
-                self.send_response(status); self.send_header('Content-Type',mime); self.send_header('Content-Length',str(len(data))); self.send_header('Cache-Control','no-store'); self.end_headers(); self.wfile.write(data)
+                self.send_response(status); self.send_header('Content-Type',mime); self.send_header('Content-Length',str(len(data))); self.send_header('Cache-Control','no-store'); self.end_headers(); self.wfile.write(data); self.wfile.flush()
             def valid_host(self): return self.headers.get('Host')=='127.0.0.1:9999'
             def ui_authorized(self):
                 return bool(bridge.ui_token) and hmac.compare_digest(self.headers.get("X-Vanta-UI", ""), bridge.ui_token)
@@ -51,7 +56,7 @@ class Bridge:
                         if not 0<n<=65536: return self.reply(413)
                         body=json.loads(self.rfile.read(n))
                         op=body.pop('op')
-                        if op in {'pin_tab','unpin','rename_pin','reorder_pin','set_bar','save_workspace','delete_workspace'}:
+                        if op in {'pin_tab','unpin','rename_pin','reorder_pin','set_bar','pin_icon','count_app','set_clock','save_workspace','delete_workspace'}:
                             with bridge.cv:
                                 bridge.settings.apply(op,body,bridge.tabs)
                                 bridge.revision+=1; bridge.cv.notify_all()
@@ -63,8 +68,10 @@ class Bridge:
                                 body={'panes':workspace['panes']}
                             bridge.queue(op,**body)
                             return self.reply(200,b'{}')
-                        if op not in {'activate_tab','close_tab','create_tab','navigate_active','go_back','go_forward','reload','focus_or_open_pinned','focus_browser','new_pane','split_tab','merge_panes','duplicate_tab','mute_tab','discard_tab','undo_close','open_pin','pin_native'}: return self.reply(400)
-                        if op in {'activate_tab','close_tab','split_tab','duplicate_tab','mute_tab','discard_tab','pin_native'} and type(body.get('id')) is not int: return self.reply(400)
+                        if op not in {'activate_tab','close_tab','create_tab','navigate_active','go_back','go_forward','reload','focus_or_open_pinned','focus_browser','new_pane','split_tab','merge_panes','duplicate_tab','mute_tab','discard_tab','undo_close','open_pin','pin_native','move_tab'}: return self.reply(400)
+                        if op in {'activate_tab','close_tab','split_tab','duplicate_tab','mute_tab','discard_tab','pin_native','move_tab'} and type(body.get('id')) is not int: return self.reply(400)
+                        if op=='move_tab' and (type(body.get('index')) is not int or body['index']<0): return self.reply(400)
+                        if 'windowId' in body and type(body['windowId']) is not int: return self.reply(400)
                         if 'url' in body and not (web_url(body['url']) or (isinstance(body['url'],str) and body['url'].startswith('chrome://'))): return self.reply(400)
                         if op=='merge_panes' and 'windowIds' in body and (not isinstance(body['windowIds'],list) or not all(type(x) is int for x in body['windowIds'])): return self.reply(400)
                         bridge.queue(op,**body)
@@ -86,14 +93,15 @@ class Bridge:
                     return self.reply(200,b'{}')
                 if self.path=='/poll':
                     with bridge.cv:
-                        bridge.cv.wait_for(lambda:bool(bridge.commands),timeout=10)
+                        # A new bridge asks for the tabs at once instead of after a full wait.
+                        bridge.cv.wait_for(lambda:bool(bridge.commands),timeout=10 if bridge.initialized else .2)
                         needState=not bridge.initialized
                         if not needState:
                             was_offline=time.monotonic()-bridge.last>=20
                             bridge.last=time.monotonic()
                             if was_offline: bridge.revision+=1;bridge.cv.notify_all()
                         cmds=[c for t,c in bridge.commands if time.monotonic()-t<15]; bridge.commands.clear()
-                    return self.reply(200,json.dumps({'commands':cmds,'needState':needState}).encode())
+                    return self.reply(200,json.dumps({'commands':cmds,'needState':needState,'keepFullscreen':bridge.keep_fullscreen}).encode())
                 self.reply(404)
         self.server=ThreadingHTTPServer(('127.0.0.1',9999),Handler)
         self.server.daemon_threads=True
@@ -101,5 +109,13 @@ class Bridge:
 
 if __name__ == "__main__":
     bridge = Bridge(os.environ["VANTA_BRIDGE_ROOT"], os.environ["VANTA_UI_TOKEN"], os.environ.get("VANTA_SETTINGS_PATH") or pathlib.Path(os.environ.get("XDG_CONFIG_HOME",pathlib.Path.home()/".config"))/"vanta"/"settings.json")
-    bridge.start()
+    # Never outlive the sidebar: a leftover bridge would keep the port with an outdated token.
+    if sys.platform=='linux':
+        import ctypes, signal
+        ctypes.CDLL(None).prctl(1,signal.SIGTERM)  # PR_SET_PDEATHSIG
+    for attempt in range(50):
+        try: bridge.start(); break
+        except OSError:
+            if attempt==49: raise
+            time.sleep(.1)  # The previous bridge is still closing.
     threading.Event().wait()

@@ -1,11 +1,13 @@
 {
   "manifest_version": 3,
   "name": "Vanta Tab Bridge",
-  "version": "3.3.0",
+  "version": "3.4.1",
   "permissions": [
     "tabs",
     "alarms",
-    "sessions"
+    "sessions",
+    "favicon",
+    "background"
   ],
   "host_permissions": [
     "http://127.0.0.1:9999/*"

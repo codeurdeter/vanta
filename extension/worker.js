@@ -7,16 +7,37 @@ async function browserWindows() {
   else if(!wins.some(w=>w.id===lastWindowId)) lastWindowId=wins[0]?.id;
   return wins;
 }
+// F11 or "exit full screen" would bring back a second tab strip beside the sidebar.
+let keepFull=false;
+async function hideStrip(w) {
+  if(!keepFull || w.type!=='normal' || w.incognito || w.state==='fullscreen' || w.state==='minimized') return;
+  try {await chrome.windows.update(w.id,{state:'fullscreen'});} catch {}
+}
 async function send(path, data) {
   const r = await fetch(base+path,{method:'POST',headers:{'Content-Type':'application/json','X-Vanta-Bridge':chrome.runtime.id},body:JSON.stringify(data),cache:'no-store'});
   if (!r.ok) throw Error('bridge '+r.status); return r.json();
 }
+// Icons come from Chrome's own favicon cache as small data URLs: the sidebar never contacts a site.
+const icons=new Map();
+async function icon({url,favIconUrl}) {
+  if(!url || !favIconUrl) return '';
+  if(icons.has(favIconUrl)) return icons.get(favIconUrl);
+  try {
+    const r=await fetch(chrome.runtime.getURL('/_favicon/?size=32&pageUrl='+encodeURIComponent(url)));
+    const bytes=new Uint8Array(await r.arrayBuffer());
+    if(!r.ok || bytes.length>16384) return '';
+    const data='data:image/png;base64,'+btoa(String.fromCharCode(...bytes));
+    if(icons.size>=500) icons.clear();
+    icons.set(favIconUrl,data); return data;
+  } catch {return '';}
+}
 async function state() {
-  const wins=await browserWindows();
-  return wins.flatMap(w=>(w.tabs||[]).map(({id,title,url,favIconUrl,active,audible,discarded,index,pinned,mutedInfo})=>({
-    id,title,url,favIconUrl,active:active&&w.id===lastWindowId,paneActive:active,
-    windowId:w.id,audible,discarded,index,pinned,muted:!!mutedInfo?.muted
-  })));
+  const wins=await browserWindows(), focusedId=lastWindowId;
+  for(const w of wins) hideStrip(w);
+  return Promise.all(wins.flatMap(w=>(w.tabs||[]).map(async t=>({
+    id:t.id,title:t.title,url:t.url,favIconUrl:await icon(t),active:t.active&&w.id===focusedId,paneActive:t.active,
+    windowId:w.id,audible:t.audible,discarded:t.discarded,index:t.index,pinned:t.pinned,muted:!!t.mutedInfo?.muted
+  }))));
 }
 async function focus(id) {
   await chrome.windows.update(id,{focused:true});
@@ -27,6 +48,8 @@ async function activate(tab) {
   await focus(tab.windowId);
 }
 async function execute(c) {
+  // The compositor has already shown the window: only its page is left to change.
+  if(c.op==='activate_tab' && c.quick) { lastWindowId=(await chrome.tabs.update(c.id,{active:true})).windowId; return; }
   const wins=await browserWindows(), w=wins.find(w=>w.id===lastWindowId);
   const tabs=wins.flatMap(w=>w.tabs||[]), active=w?.tabs?.find(t=>t.active), selected=tabs.find(t=>t.id===c.id);
   if(c.op==='new_pane' || (!w && ['create_tab','focus_browser','focus_or_open_pinned'].includes(c.op))) {
@@ -57,10 +80,14 @@ async function execute(c) {
     case 'discard_tab': if(selected && !selected.active && !selected.audible) await chrome.tabs.discard(selected.id); break;
     case 'activate_tab': if(selected) await activate(selected); break;
     case 'close_tab':
-      if(selected && tabs.length>1) await chrome.tabs.remove(selected.id);
-      else if(selected) await chrome.tabs.update(selected.id,{url:'chrome://newtab/'});
+      if(selected) await chrome.tabs.remove(selected.id);
       break;
-    case 'create_tab': await chrome.tabs.create({windowId:w.id,url:c.url||'chrome://newtab/'}); await focus(w.id); break;
+    case 'move_tab': if(selected) await chrome.tabs.move(selected.id,{index:c.index}); break;
+    case 'create_tab': {
+      // The sidebar may name the browser window, so a side-by-side page is not disturbed.
+      const target=wins.some(win=>win.id===c.windowId)?c.windowId:w.id;
+      await chrome.tabs.create({windowId:target,url:c.url||'chrome://newtab/'}); await focus(target); break;
+    }
     case 'split_tab': {
       if(!selected) break;
       const source=wins.find(win=>win.id===selected.windowId);
@@ -109,10 +136,13 @@ async function loop() {
     await publish();
     while(true) {
       try {
-        const {commands,needState}=await send('/poll',{});
+        const {commands,needState,keepFullscreen}=await send('/poll',{});
+        if(keepFullscreen!==keepFull) {keepFull=!!keepFullscreen; for(const w of await browserWindows()) await hideStrip(w);}
         if(needState) {lastSnapshot='';await publish();}
+        if(!commands.length) for(const w of await browserWindows()) hideStrip(w);
         for(const c of commands) {try {await execute(c);} catch(e) {console.warn(e);}}
-        if(commands.length) await publish();
+        // The next command does not wait for this report.
+        if(commands.length) publish();
       } catch {lastSnapshot='';await new Promise(r=>setTimeout(r,1500));}
     }
   } finally {running=false;}
@@ -120,10 +150,11 @@ async function loop() {
 if(typeof module!=='undefined' && module.exports) {
   module.exports={execute,state};
 } else {
-  const schedule=()=>{clearTimeout(debounceTimer);debounceTimer=setTimeout(publish,45);};
+  const schedule=()=>{clearTimeout(debounceTimer);debounceTimer=setTimeout(publish,20);};
   for(const event of ['onCreated','onRemoved','onActivated','onMoved','onAttached','onDetached','onReplaced']) chrome.tabs[event].addListener(schedule);
   chrome.tabs.onUpdated.addListener((id,change)=>{if(['title','url','favIconUrl','audible','mutedInfo','discarded','pinned'].some(k=>k in change))schedule();});
   for(const event of ['onCreated','onRemoved','onFocusChanged']) chrome.windows[event].addListener(schedule);
+  chrome.windows.onBoundsChanged?.addListener(hideStrip);
   chrome.alarms.create('vanta',{periodInMinutes:0.5});
   chrome.alarms.onAlarm.addListener(loop); chrome.runtime.onStartup.addListener(loop); chrome.runtime.onInstalled.addListener(loop); loop();
 }

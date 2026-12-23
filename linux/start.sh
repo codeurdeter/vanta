@@ -17,7 +17,10 @@ elif [[ $# -eq 0 && -s "$data/extension-id" ]]; then
 else
   echo 'Usage: ./linux/start.sh CHROME_EXTENSION_ID' >&2; exit 2
 fi
+export VANTA_KEEP_FULLSCREEN=${VANTA_KEEP_FULLSCREEN:-1}
 export VANTA_SETTINGS_PATH="$data/settings.json"
 export VANTA_BRIDGE_SCRIPT="$root/core/bridge.py"
 export VANTA_UI_TOKEN=$(python3 -c 'import secrets; print(secrets.token_hex(32))')
+# The compositor closes its socket after every answer, which Quickshell reports as an error.
+export QT_LOGGING_RULES="quickshell.io.socket.warning=false${QT_LOGGING_RULES:+;$QT_LOGGING_RULES}"
 exec "$qs" -p "$root/linux/shell.qml"

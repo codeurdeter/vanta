@@ -1,5 +1,5 @@
 """Local persistent settings shared by Linux and Windows. No browsing history or tokens."""
-import json, os, pathlib, tempfile, uuid
+import json, os, pathlib, re, tempfile, uuid
 from urllib.parse import urlsplit
 
 def web_url(url):
@@ -9,10 +9,19 @@ def web_url(url):
         return u.scheme in ('http','https') and bool(u.hostname) and not u.username and not u.password
     except ValueError: return False
 
+def app_id(value):
+    return isinstance(value,str) and re.fullmatch(r'[\w.+-]{1,200}',value) is not None
+
+def icon(value):
+    return isinstance(value,str) and re.fullmatch(r'data:image/(png|jpeg|webp|gif|x-icon|vnd\.microsoft\.icon);base64,[A-Za-z0-9+/=]{1,24000}',value) is not None
+
+def clock(value):
+    return isinstance(value,dict) and isinstance(value.get('format'),str) and 0<len(value['format'])<=80 and isinstance(value.get('names'),list) and len(value['names']) in (0,7) and all(isinstance(n,str) and 0<len(n)<=24 for n in value['names'])
+
 class Settings:
     def __init__(self,path):
         self.path=pathlib.Path(path) if path else None
-        self.data={'pins':[], 'width':240, 'compact':False, 'workspaces':[]}
+        self.data={'pins':[], 'width':240, 'compact':False, 'workspaces':[], 'used':{}}
         if self.path:
             try:
                 raw=json.loads(self.path.read_text(encoding='utf-8'))
@@ -21,6 +30,8 @@ class Settings:
                     self.data['workspaces']=[w for w in raw.get('workspaces',[]) if isinstance(w,dict) and isinstance(w.get('name'),str) and isinstance(w.get('panes'),list) and all(isinstance(p,list) and all(web_url(u) for u in p) for p in w['panes'])][:64] if isinstance(raw.get('workspaces'),list) else []
                     if type(raw.get('width')) is int: self.data['width']=max(180,min(420,raw['width']))
                     self.data['compact']=raw.get('compact') is True
+                    if clock(raw.get('clock')): self.data['clock']={k:raw['clock'][k] for k in ('format','names')}
+                    if isinstance(raw.get('used'),dict): self.data['used']={k:n for k,n in raw['used'].items() if app_id(k) and type(n) is int and n>0}
             except (OSError,ValueError): pass
 
     def save(self):
@@ -41,6 +52,10 @@ class Settings:
             if len(pins)>=256: raise ValueError('Too many pins')
             if not any(p['url']==t['url'] for p in pins):
                 pins.append({'id':uuid.uuid4().hex,'url':t['url'],'name':str(t.get('title') or t['url'])[:120]})
+        elif op=='pin_icon':
+            if not icon(body.get('icon')): raise ValueError('Invalid icon')
+            for p in pins:
+                if p['id']==body.get('pinId'): p['icon']=body['icon']
         elif op=='unpin':
             self.data['pins']=[p for p in pins if p['id']!=body.get('pinId')]
         elif op=='rename_pin':
@@ -59,6 +74,14 @@ class Settings:
                 if type(w) is not int: raise ValueError('Invalid width')
                 self.data['width']=max(180,min(420,w))
             if 'compact' in body: self.data['compact']=bool(body['compact'])
+        elif op=='count_app':
+            # Only a number of openings per application, to list the usual ones first.
+            if not app_id(body.get('id')): raise ValueError('Invalid application')
+            used=self.data['used']; used[body['id']]=used.get(body['id'],0)+1
+            if len(used)>200: del used[min(used,key=used.get)]
+        elif op=='set_clock':
+            if not clock(body): raise ValueError('Invalid date format')
+            self.data['clock']={k:body[k] for k in ('format','names')}
         elif op=='save_workspace':
             name=body.get('name')
             if not isinstance(name,str) or not name.strip(): raise ValueError('Name required')

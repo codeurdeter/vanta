@@ -1,0 +1,248 @@
+.pragma library
+// Pure sidebar logic, tested with node (tests/test_logic.js).
+
+function isChrome(w) { return /^(google-chrome|google-chrome-stable)$/i.test(w.class || "") && !w.floating }
+
+function toUrl(value) {
+    const t = value.trim()
+    if (!t) return "chrome://newtab/"
+    if (/^(https?:\/\/|chrome:\/\/)/i.test(t)) return t
+    if (/^(localhost|\d{1,3}(\.\d{1,3}){3})(:\d+)?(\/\S*)?$/i.test(t)) return "http://" + t
+    return /^[^\s/]+\.[^\s/]+(?:\/\S*)?$/.test(t) ? "https://" + t : "https://www.google.com/search?q=" + encodeURIComponent(t)
+}
+
+function shortUrl(url) {
+    const m = /^https?:\/\/(?:www\.)?([^/?#]+)/i.exec(url || "")
+    return m ? m[1] : /^chrome:\/\/newtab/i.test(url || "") ? "" : url || ""
+}
+
+function chromeTitle(w, title) { return !!title && (w.title || "").startsWith(title + " - ") }
+
+// Which compositor window shows which Chrome window: by title, then by elimination.
+// Known pairs are kept, because titles reach both sides at slightly different times.
+function mapWindows(tabs, clients, previous) {
+    const chrome = clients.filter(isChrome), map = {}, used = {}
+    const ids = Array.from(new Set(tabs.map(t => t.windowId)))
+    const take = (id, address) => { map[id] = address; used[address] = true }
+    const titleOf = id => (tabs.find(t => t.windowId === id && t.paneActive) || {}).title
+    for (const id of ids) {
+        const w = chrome.find(c => c.address === (previous || {})[id])
+        if (w && !used[w.address]) take(id, w.address)
+    }
+    for (const id of ids) {
+        const title = titleOf(id)
+        const matches = chrome.filter(c => chromeTitle(c, title))
+        if (matches.length !== 1 || map[id] === matches[0].address) continue
+        const holder = ids.find(o => map[o] === matches[0].address)
+        // A wrong earlier guess gives way to an exact title.
+        if (holder !== undefined) { if (chromeTitle(matches[0], titleOf(holder))) continue; delete map[holder] }
+        if (map[id]) delete used[map[id]]
+        take(id, matches[0].address)
+    }
+    const freeIds = ids.filter(id => !map[id]), free = chrome.filter(c => !used[c.address])
+    if (freeIds.length === 1 && free.length === 1) take(freeIds[0], free[0].address)
+    return map
+}
+
+function focusedClient(clients) {
+    return clients.filter(c => c.mapped !== false && c.focusHistoryID >= 0).sort((a, b) => a.focusHistoryID - b.focusHistoryID)[0] || null
+}
+
+// Sidebar rows. Tabs shown together with something else form one block, in screen order.
+function buildItems(tabs, pinnedIds, clients, map, order) {
+    const focused = focusedClient(clients), view = focused ? focused.workspace.id : null
+    const byAddress = {}, panes = {}
+    for (const c of clients) {
+        byAddress[c.address] = c
+        if (!c.floating) panes[c.workspace.id] = (panes[c.workspace.id] || 0) + 1
+    }
+    const natural = tabs.slice().sort((a, b) => a.windowId - b.windowId || a.index - b.index)
+    const items = natural.map(t => {
+        const w = byAddress[map[t.windowId]], shown = !!w && t.paneActive
+        return {key: "t" + t.id, kind: "tab", id: t.id, windowId: t.windowId, address: w ? w.address : "", title: t.title || "New tab", url: t.url || "", icon: t.favIconUrl || "",
+            audible: !!t.audible, muted: !!t.muted, discarded: !!t.discarded, paneActive: !!t.paneActive,
+            pinned: pinnedIds.includes(t.id), x: w ? w.at[0] * 10000 + w.at[1] : 0,
+            view: shown && panes[w.workspace.id] > 1 ? w.workspace.id : null,
+            shown: shown && w.workspace.id === view, active: shown && !!focused && w.address === focused.address}
+    })
+    // Chrome popups are not normal browser windows; list them so they can be reached and closed.
+    const mapped = Object.keys(map).map(k => map[k]), known = new Set(tabs.map(t => t.windowId)).size === mapped.length
+    for (const c of clients) {
+        if (isChrome(c) && (!known || mapped.includes(c.address) || !tabs.length)) continue
+        items.push({key: "w" + c.address, kind: "window", address: c.address, app: c.class || "", title: c.title || c.class || "?", x: c.at[0] * 10000 + c.at[1],
+            view: !c.floating && panes[c.workspace.id] > 1 ? c.workspace.id : null,
+            shown: c.workspace.id === view, active: !!focused && c.address === focused.address})
+    }
+    const rank = {}
+    order.forEach((k, i) => rank[k] = i)
+    const sorted = items.map((it, i) => ({it: it, r: it.key in rank ? rank[it.key] : order.length + i})).sort((a, b) => a.r - b.r).map(e => e.it)
+    const result = [], done = {}
+    for (const it of sorted) {
+        if (done[it.key]) continue
+        const block = it.view === null ? [it] : sorted.filter(o => o.view === it.view).sort((a, b) => a.x - b.x)
+        block.forEach((o, i) => { done[o.key] = true; o.block = block.length < 2 ? "" : i === 0 ? "first" : i === block.length - 1 ? "last" : "middle"; result.push(o) })
+    }
+    // Pages shown only as a pin take no row: they come last, so that places on screen are places in the list.
+    const hidden = i => i.pinned && i.view === null
+    return result.filter(i => !hidden(i)).concat(result.filter(hidden))
+}
+
+// Lines between panes shown together: one between the left pane and the others, one between stacked panes.
+function dividers(clients) {
+    const now = focusedClient(clients)
+    if (!now || clients.some(c => c.workspace.id === now.workspace.id && c.fullscreen > 0)) return []
+    const panes = clients.filter(c => c.workspace.id === now.workspace.id && !c.floating && c.mapped !== false).sort((a, b) => a.at[0] - b.at[0] || a.at[1] - b.at[1])
+    if (panes.length < 2) return []
+    const main = panes[0], stack = panes.slice(1), right = Math.max.apply(null, stack.map(c => c.at[0] + c.size[0]))
+    if (stack.some(c => c.at[0] < main.at[0] + main.size[0] - 2)) return []
+    const lines = [{key: "main", vertical: true, at: main.at[0] + main.size[0], from: main.at[0], size: right - main.at[0], start: main.at[1], length: main.size[1]}]
+    const top = stack[0].at[1], last = stack[stack.length - 1], height = last.at[1] + last.size[1] - top
+    stack.slice(0, -1).forEach(c => lines.push({key: c.address, vertical: false, at: c.at[1] + c.size[1], from: top, size: height, start: c.at[0], length: c.size[0], address: c.address, top: c.at[1]}))
+    return lines
+}
+
+// Pull a divider to the obvious fractions when it comes within 22 px of one.
+function snap(ratio, size) {
+    const value = Math.max(.1, Math.min(.9, ratio))
+    for (const f of [[1, 4], [1, 3], [1, 2], [2, 3], [3, 4]]) if (Math.abs(value - f[0] / f[1]) * size <= 22) return {ratio: f[0] / f[1], label: f[0] + "/" + f[1]}
+    return {ratio: value, label: ""}
+}
+
+function moved(keys, key, index) {
+    const from = keys.indexOf(key)
+    if (from < 0) return keys
+    const next = keys.slice()
+    next.splice(from, 1)
+    next.splice(from < index ? index - 1 : index, 0, key)
+    return next
+}
+
+// Position of a tab among the tabs of its own Chrome window, following the sidebar order.
+function tabIndex(items, keys, item) {
+    const same = {}
+    items.forEach(i => { if (i.kind === "tab" && i.windowId === item.windowId) same[i.key] = true })
+    return keys.filter(k => same[k]).indexOf(item.key)
+}
+
+// ---- "Open": one list for applications, open pages, addresses and searches ----------
+function plainText(t) { return (t || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "") }
+
+// Most used first; before any use, the usual applications of the system, then by name.
+function byUse(apps, used, usual) {
+    const rank = a => { const i = usual.indexOf(a.id); return i < 0 ? usual.length : i }
+    return apps.slice().sort((a, b) => (used[b.id] || 0) - (used[a.id] || 0) || rank(a) - rank(b) || a.name.localeCompare(b.name))
+}
+
+// Rows for what is typed. The first one is what Enter does. `apps` is already in order of use.
+// Commands of the bar never come first: they must be chosen on purpose.
+function choices(query, items, apps, actions) {
+    const row = a => ({key: "a" + a.id, kind: "app", text: a.name, app: a})
+    const q = plainText(query.trim())
+    if (!q) return [{key: "new", kind: "new", text: "New tab"}].concat(apps.map(row))
+    const address = toUrl(query), search = address.startsWith("https://www.google.com/search?q=")
+    const starts = a => q.length > 1 && plainText(a.name).split(/[\s-]+/).some((w, i, all) => all.slice(i).join(" ").startsWith(q))
+    const found = apps.filter(a => plainText(a.name + " " + (a.generic || "")).includes(q))
+    const best = search ? found.filter(starts) : []
+    return best.map(row)
+        .concat([{key: "web", kind: "web", text: search ? "Search “" + query.trim() + "”" : "Go to " + query.trim(), url: address}])
+        .concat(q.length < 2 ? [] : (actions || []).filter(a => plainText(a.text + " " + a.words).split(/[\s-]+/).some(w => w.startsWith(q)) || plainText(a.text).startsWith(q)).map(a => ({key: "c" + a.id, kind: "action", text: a.text, action: a})))
+        .concat(items.filter(i => plainText(i.title + " " + (i.url || "")).includes(q)).map(i => ({key: i.key, kind: "open", text: i.title, item: i})))
+        .concat(found.filter(a => !best.includes(a)).map(row))
+}
+
+function clipRows(query, clips) {
+    const q = plainText(query.trim())
+    const rows = clips.filter(c => !q || plainText(c.text).includes(q)).map(c => ({key: c.id, kind: "clip", text: c.text, clip: c}))
+    return rows.length && !q ? rows.concat([{key: "clear", kind: "clear", text: "Clear all"}]) : rows
+}
+
+// ---- Keyboard --------------------------------------------------------------------------
+// Row reached from `key` by going `by` rows down (or up), around the ends.
+function neighbour(items, key, by) {
+    const at = items.findIndex(i => i.key === key)
+    if (!items.length) return null
+    return items[at < 0 ? 0 : (at + by + items.length) % items.length]
+}
+
+// Order after moving a row one place, together with the rows shown beside it.
+function shifted(items, key, by) {
+    const keys = items.map(i => i.key), at = keys.indexOf(key)
+    if (at < 0) return keys
+    const same = i => i === at || items[at].view !== null && items[i].view === items[at].view
+    let first = at, last = at
+    while (first > 0 && same(first - 1)) first--
+    while (last < keys.length - 1 && same(last + 1)) last++
+    const other = by < 0 ? first - 1 : last + 1
+    if (other < 0 || other >= keys.length) return keys
+    // The neighbour may be a side-by-side block as well: pass all of it.
+    let from = other, to = other
+    const beside = i => items[other].view !== null && items[i].view === items[other].view
+    while (from > 0 && beside(from - 1)) from--
+    while (to < keys.length - 1 && beside(to + 1)) to++
+    const block = keys.slice(first, last + 1), passed = keys.slice(from, to + 1)
+    return by < 0 ? keys.slice(0, from).concat(block, passed, keys.slice(last + 1)) : keys.slice(0, first).concat(passed, block, keys.slice(to + 1))
+}
+
+// Next usual size of the left pane.
+function nextRatio(ratio, by) {
+    const all = [1 / 4, 1 / 3, 1 / 2, 2 / 3, 3 / 4]
+    return by > 0 ? all.find(r => r > ratio + .01) || all[4] : all.slice().reverse().find(r => r < ratio - .01) || all[0]
+}
+
+// Shortcuts that carry a description in hyprland.lua, as lines for the help page.
+function shortcuts(binds) {
+    const names = {Left: "←", Right: "→", Up: "↑", Down: "↓", Return: "Enter", space: "Space", parenright: ")", equal: "=", agrave: "à", Print: "PrtSc", Super_L: ""}
+    const digits = {10: "1", 11: "2", 12: "3", 13: "4", 14: "5", 15: "6", 16: "7", 17: "8", 18: "9", 19: "à", 20: ")", 21: "="}
+    const lines = []
+    for (const b of binds) {
+        if (!b.description) continue
+        const name = b.keycode ? digits[b.keycode] || "" : b.key in names ? names[b.key] : b.key
+        const mods = [[64, "Super"], [4, "Ctrl"], [8, "Alt"], [1, "Shift"]].filter(m => b.modmask & m[0]).map(m => m[1]).join(" ")
+        const line = lines.find(l => l.text === b.description)
+        if (!line) lines.push({text: b.description, mods: mods, keys: [name]})
+        else if (line.mods === mods) line.keys.push(name)
+    }
+    return lines.map(l => ({text: l.text, keys: (l.mods + " " + (l.keys.length > 2 ? l.keys[0] + "…" + l.keys[l.keys.length - 1] : l.keys.join(" "))).trim()}))
+}
+
+// ---- Date and time ---------------------------------------------------------------------
+// Choices read from, and written to, one Qt date format.
+function clockParts(format) {
+    const f = format.replace(/'[^']*'/g, "")
+    return {day: /dddd/.test(f) ? "dddd" : /ddd/.test(f) ? "ddd" : "", date: /MMMM/.test(f) ? "d MMMM" : /MMM/.test(f) ? "d MMM" : /MM?/.test(f) ? "dd/MM" : "",
+        year: /yy/.test(f), seconds: /s/.test(f), half: /ap?/i.test(f)}
+}
+function clockFormat(p) {
+    const date = p.date ? p.date + (p.year ? (p.date.includes("/") ? "/yyyy" : " yyyy") : "") : p.year ? "yyyy" : ""
+    return [p.day, date, (p.half ? "h:mm" : "HH:mm") + (p.seconds ? ":ss" : "") + (p.half ? " AP" : "")].filter(t => t).join(" ")
+}
+// Own day names replace the day as quoted text, so that their letters are not read as a format.
+function clockText(date, format, names, write) {
+    const name = names.length === 7 ? names[(date.getDay() + 6) % 7] : ""
+    return write(date, name ? format.replace(/'[^']*'|d{3,4}/g, t => t[0] === "'" ? t : "'" + name.replace(/'/g, "''") + "'") : format)
+}
+// Seven names from Monday; anything else goes back to the usual ones.
+function sevenNames(text) {
+    const names = text.split(",").map(n => n.trim().slice(0, 24))
+    return names.length === 7 && names.every(n => n) ? names : []
+}
+
+// ---- Pinned pages ----------------------------------------------------------------------
+// A pin belongs to one tab, wherever that tab goes. links: {pin id: tab id, or null once closed}.
+// `starting`: tab ids are new (Chrome or the bar restarted), so a page of the same site is accepted.
+// `prefer`: tab that was just pinned or just opened from a pin.
+function linkPins(pins, tabs, links, starting, prefer) {
+    const next = {}, taken = {}
+    const take = (pin, tab) => { next[pin.id] = tab.id; taken[tab.id] = true }
+    const host = url => (/^https?:\/\/([^/?#]+)/i.exec(url || "") || [])[1] || ""
+    for (const pin of pins) { const tab = tabs.find(t => t.id === links[pin.id]); if (tab) take(pin, tab) }
+    const open = () => pins.filter(p => next[p.id] === undefined), free = t => !taken[t.id]
+    if (prefer) {
+        const tab = tabs.find(t => t.id === prefer.tab), pin = open().find(p => prefer.pin ? p.id === prefer.pin : tab && p.url === tab.url)
+        if (tab && pin && free(tab)) take(pin, tab)
+    }
+    for (const pin of open()) { const tab = tabs.find(t => free(t) && t.url === pin.url); if (tab) take(pin, tab) }
+    if (starting) for (const pin of open()) { const tab = tabs.find(t => free(t) && host(t.url) === host(pin.url) && host(pin.url)); if (tab) take(pin, tab) }
+    for (const pin of open()) next[pin.id] = null
+    return next
+}
