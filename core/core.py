@@ -32,7 +32,7 @@ class Settings:
                 if isinstance(raw,dict):
                     self.data['pins']=[p for p in raw.get('pins',[]) if isinstance(p,dict) and isinstance(p.get('id'),str) and isinstance(p.get('name'),str) and web_url(p.get('url'))][:256] if isinstance(raw.get('pins'),list) else []
                     self.data['workspaces']=[w for w in raw.get('workspaces',[]) if isinstance(w,dict) and isinstance(w.get('name'),str) and isinstance(w.get('panes'),list) and all(isinstance(p,list) and all(web_url(u) for u in p) for p in w['panes'])][:64] if isinstance(raw.get('workspaces'),list) else []
-                    if type(raw.get('width')) is int: self.data['width']=max(180,min(420,raw['width']))
+                    if type(raw.get('width')) is int: self.data['width']=max(180,min(8000,raw['width']))
                     self.data['compact']=raw.get('compact') is True
                     if clock(raw.get('clock')): self.data['clock']={k:raw['clock'][k] for k in ('format','names')}
                     if spaces(raw.get('spaces')): self.data['spaces']=[{k:x[k] for k in ('id','name')} for x in raw['spaces']]
@@ -77,7 +77,7 @@ class Settings:
             if 'width' in body:
                 w=body['width']
                 if type(w) is not int: raise ValueError('Invalid width')
-                self.data['width']=max(180,min(420,w))
+                self.data['width']=max(180,min(8000,w))
             if 'compact' in body: self.data['compact']=bool(body['compact'])
         elif op=='count_app':
             # Only a number of openings per application, to list the usual ones first.

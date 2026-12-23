@@ -695,10 +695,12 @@ ShellRoot {
     // A site that does not fold: its video would be cut in a narrow window.
     property bool lowBroad: false
     onLowVideoChanged: if (lowVideo && lowDocked && !lowWhole && !lowBroad && lowVideo.x + lowVideo.w > lowVideo.iw + 2) { lowBroad = true; lowReshape.restart() }
+    // All the room above the player and the levels.
+    readonly property real lowMost: Math.max(60, body.height - sheet.others)
     // What keeps its shape is shown whole; a page starts three quarters as high as it is wide.
-    readonly property real lowTall: Px.at(Math.min(body.height * .6, lowHeight > 1 ? lowHeight : lowPart ? lowWide * lowPart.h * lowWin.size[1] / (lowPart.w * lowWin.size[0]) : lowWin && !Logic.bends(lowWin) ? lowWide * lowWin.size[1] / Math.max(1, lowWin.size[0]) : lowWide * .75))
+    readonly property real lowTall: Px.at(Math.min(lowHeight > 1 ? lowMost : body.height * .6, lowHeight > 1 ? lowHeight : lowPart ? lowWide * lowPart.h * lowWin.size[1] / (lowPart.w * lowWin.size[0]) : lowWin && !Logic.bends(lowWin) ? lowWide * lowWin.size[1] / Math.max(1, lowWin.size[0]) : lowWide * .75))
     // Chrome does not go under 510: the page is laid out for a narrow window, then reduced to the bar.
-    function lowSize() { if (lowBroad && !lowWhole) return {w: 1280, h: 800}; const w = Math.max(512, Math.round(lowWide * 1.6)); return {w: w, h: Math.round(w * (lowPart ? .75 : lowTall / lowWide))} }
+    function lowSize() { if (lowBroad && !lowWhole) return {w: 1280, h: 800}; const w = Math.max(512, Math.round(lowWide)); return {w: w, h: Math.round(w * (lowPart ? .75 : lowTall / lowWide))} }
     function dock(address) {
         const w = windows.find(c => c.address === address), calls = ['hl.dsp.window.tag({tag="+low",' + win(address) + '})']
         if (Logic.bends(w)) { const b = lowSize(); calls.push('hl.dsp.window.float({action="enable",' + win(address) + '})', 'hl.dsp.window.resize({x=' + b.w + ',y=' + b.h + ',' + win(address) + '})') }
@@ -1153,9 +1155,11 @@ ShellRoot {
 
     // ---- System ------------------------------------------------------------------------
     property bool sizing: false
+    // Up to half of the screen.
+    readonly property real barMost: Math.max(240, Math.round((panel.screen ? panel.screen.width : 1280) / 2))
     function sizeBar(w) {
         if (expanded !== w >= 110) { page = ""; endEdit(); expanded = w >= 110 }
-        if (expanded) barWidth = Math.abs(w - 240) <= 12 ? 240 : Math.round(Math.max(180, Math.min(420, w)))
+        if (expanded) barWidth = Math.abs(w - 240) <= 12 ? 240 : Math.round(Math.max(180, Math.min(barMost, w)))
     }
     function toggle() { expanded = !expanded; page = ""; endEdit(); setting("set_bar", {compact: !expanded}) }
     function night(k) { kelvin = k; run(k === 6500 ? ["hyprctl","hyprsunset","identity"] : ["hyprctl","hyprsunset","temperature",String(k)]) }
@@ -1261,7 +1265,7 @@ ShellRoot {
         // Between two blocks: one pixel, two only from a zoom of 200 % or on a very dense screen, and so on.
         Binding { target: Px; property: "gap"; value: { const mm = panel.screen ? panel.screen.physicalPixelDensity : 0; return Math.max(1, Math.floor(Px.dpr + .01), Math.min(4, Math.round(.16 * (mm > 1 ? mm * Px.dpr : 6)))) / Px.dpr } }
         anchors { left: true; top: true; bottom: true }
-        implicitWidth: root.expanded ? root.barWidth : 32
+        implicitWidth: root.expanded ? Math.min(root.barWidth, root.barMost) : 32
         exclusiveZone: implicitWidth
         color: "#0b0b0e"
         WlrLayershell.layer: WlrLayer.Top
@@ -1759,7 +1763,7 @@ ShellRoot {
                         property real from: 0
                         property real tall: 0
                         onPressed: mouse => { from = mapToItem(null, 0, mouse.y).y; tall = view.height }
-                        onPositionChanged: mouse => { if (pressed) root.lowHeight = Math.max(60, Math.min(body.height * .6, tall + from - mapToItem(null, 0, mouse.y).y)) }
+                        onPositionChanged: mouse => { if (pressed) root.lowHeight = Math.max(60, Math.min(root.lowMost, tall + from - mapToItem(null, 0, mouse.y).y)) }
                         onReleased: root.lowShaped()
                     }
                 }
