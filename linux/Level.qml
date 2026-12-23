@@ -23,6 +23,8 @@ Cells {
     signal settled(real value)
     signal typing(bool on)
     onValueChanged: if (!held) shown = value
+    // For a button outside that is held and pulled over the strip.
+    function slideTo(x) { strip.pick(x - strip.x) }
     function set(v) { const n = Math.max(from, Math.min(to, v)); if (n !== shown) { shown = n; picked(n) } }
     readonly property color ink: off ? "#6b6b75" : "#ededf0"
     Tool { visible: area.glyph !== ""; implicitWidth: 36; size: 16; glyph: area.glyph; idle: area.ink; onClicked: area.tapped() }

@@ -271,3 +271,9 @@ test('a window without tabs made by our own extension is a page of Chrome, the o
   assert.equal(L.isChrome(w),false); L.setOwn('abcdef'); assert.equal(L.isChrome(w),true); assert.equal(L.isChrome({...w,class:'chrome-other-Default'}),false);
   assert.equal(L.mapWindows([{id:2,windowId:20,title:'Film',paneActive:true}],[w],{})[20],'0xb'); L.setOwn('');
 });
+test('the whole name of a command comes before a search', () => {
+  const actions=[{id:'r',text:'Restart Chrome',words:'relaunch',glyph:''},{id:'s',text:'Sound',words:'volume',glyph:''}];
+  assert.deepEqual(L.choices('restart chrome',[],[],actions,[],{}).filter(c=>c.kind==='action').map(c=>c.key),['cr']);
+  assert.equal(L.choices('Restart Chrome',[],[],actions,[],{})[0].key,'cr');
+  assert.equal(L.choices('restart',[],[],actions,[],{})[0].kind,'web');
+});

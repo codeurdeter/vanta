@@ -169,7 +169,7 @@ ShellRoot {
                 waiting = r.left
                 placed = Object.assign({}, placed, r.found)
                 if (starting) { const n = k => placed[k] ? placed[k].n : 1e6; order = order.map((k, i) => [k, i]).sort((a, b) => n(a[0]) - n(b[0]) || a[1] - b[1]).map(e => e[0]) }
-                else for (const k of Object.keys(r.found)) { order = Logic.moved(order, k, r.found[k].at); if (!r.found[k].pin) back = k }
+                else for (const k of Object.keys(r.found)) { order = Logic.moved(order, k, r.found[k].at); if (r.found[k].low) Qt.callLater(low => lowPut(all.find(i => i.key === k), low), r.found[k].low); else if (!r.found[k].pin) back = k }
                 next = build()
             }
         }
@@ -178,9 +178,10 @@ ShellRoot {
         if (arrived) { const g = gapAt; gapAt = ""; order = order.filter(k => k !== arrived.key).map(k => k === g ? arrived.key : k); next = build() }
         // Pinned: an ordinary row that cannot be closed.
         for (const i of next) { i.locked = !!locked[i.key] || !!(placed[i.key] && placed[i.key].pin); i.low = !!low && i.key === low.key ? Math.max(1, Math.round(lowHeight)) : 0 }
+        // (a page that comes back has no address at first: it is recognised a moment later)
         const homes = {}, seen = {}
-        for (const i of next) { homes[i.key] = home(placed[i.key] && known[i.key] === undefined ? placed[i.key].home : homeOf[i.key]); if (!starting || placed[i.key]) seen[i.key] = true }
-        if (!starting && online) for (const i of all) if (i.kind === "tab" && homes[i.key] === undefined) pageClosed(i)
+        for (const i of next) { homes[i.key] = home(placed[i.key] && known[i.key] === undefined ? placed[i.key].home : homeOf[i.key]); if ((!starting || placed[i.key]) && !(waiting.length && i.kind === "tab" && !i.url)) seen[i.key] = true }
+        if (!starting && !closing && online) for (const i of all) if (i.kind === "tab" && homes[i.key] === undefined) pageClosed(i)
         if (blank) for (const i of next) if (!i.low) i.active = i.shown = false
         homeOf = homes; known = seen; all = next
         const pins = {}; for (const i of next) if (i.locked) pins[i.key] = true
@@ -389,10 +390,11 @@ ShellRoot {
             }
         }
     }
-    // Chrome left: its rows wait for it, from the last calm state.
+    // Chrome left: its rows wait for it, from the last calm state. Restarted by us, it is back at once.
+    property bool soon: false
     onOnlineChanged: {
         if (!settingsLoaded) return
-        if (online) { if (starting) { startEnd.interval = 25000; startEnd.restart() } return }
+        if (online) { if (starting) { startEnd.interval = soon ? 4000 : 25000; soon = false; startEnd.restart() } return }
         const m = saved(), rows = m ? m.rows.filter(r => r.kind === "tab") : []
         if (starting || closing || !rows.length) return
         waiting = rows; wanted = ""; placed = {}; starting = true; startEnd.stop()
@@ -408,10 +410,10 @@ ShellRoot {
             root.relow = down ? {key: down, height: root.placed[down].low} : null
             const last = Object.keys(root.placed).find(k => root.placed[k].key === root.wanted)
             root.wanted = last || ""
-            const lost = root.waiting.filter(r => r.pin && r.kind === "tab")
+            const lost = root.waiting.filter(r => (r.pin || r.low) && r.kind === "tab")
             root.starting = false; root.waiting = []
             root.refresh(); pairing.restart()
-            for (const r of lost) root.bringBack({kind: "tab", url: r.url, title: "", home: r.home, at: r.n, pin: true})
+            for (const r of lost) root.bringBack({kind: "tab", url: r.url, title: "", home: r.home, at: r.n, pin: !!r.pin, low: r.low})
         }
     }
     // Views are built one pair after the other, then the page that was active comes back.
@@ -484,7 +486,8 @@ ShellRoot {
         if (blank && gapAt) return removeGap(gapAt)
         if (now && now.locked) return leave()
         if (activeTab && online) send("close_tab", {id: activeTab.id})
-        else if (focused) dispatch(['hl.dsp.window.close({window="address:' + focused.address + '"})'])
+        // Without news from Chrome its window may hold many pages: they are not closed all at once.
+        else if (focused && !Logic.isChrome(focused)) dispatch(['hl.dsp.window.close({window="address:' + focused.address + '"})'])
     }
     // Give a page its own native window (no reload), then continue with its address.
     // small: one without tabs, which may be narrow (an extension older than 3.6 does not know them).
@@ -1014,6 +1017,7 @@ ShellRoot {
         send("activate_tab", {id: t.id}); send("navigate_active", {url: url})
     }
     function goTo(url) {
+        if (/^chrome:\/\/restart\/?$/i.test(url)) return restartChrome()
         const fresh = newTab
         clickedAway = true; endEdit(); clickedAway = false
         if (fresh && asked) { asked = {known: asked.known, url: url}; askedEnd.restart(); return fillAsked() }
@@ -1057,6 +1061,7 @@ ShellRoot {
         {id: "clock", text: "Date and time", words: "clock seconds format heure horloge", glyph: "\uf017", run: () => show("clock")},
         {id: "low", text: lowItem && lowItem.active ? "Open this page large again" : "Put this page at the bottom", words: "picture in picture pip mini video player small keep in sight bas image incrustation", glyph: "\uf26c", run: () => lowToggle()},
         {id: "space", text: "New space", words: "group workspace espace groupe", glyph: "\uf5fd", run: () => newSpace(null)},
+        {id: "restart-chrome", text: "Restart Chrome", words: "browser relaunch update redemarrer relancer navigateur chrome://restart", glyph: "\uf2f9", run: () => restartChrome()},
         {id: "gather", text: "Gather all tabs", words: "chrome window regrouper", glyph: "\uf066", run: () => send("merge_panes")},
         {id: "suspend", group: "power", tile: "Sleep", text: "Sleep", words: "suspend veille", glyph: "\uf236", power: true},
         {id: "hibernate", text: "Hibernate", words: "hiberner", glyph: "\uf7a2", power: true},
@@ -1193,10 +1198,10 @@ ShellRoot {
     Key { name: "keys"; onPressed: root.show("keys") }
     Key { name: "undo"; onPressed: root.undoClose() }
     Key { name: "click"; onPressed: root.clicked() }
-    Key { name: "louder"; onPressed: root.nudgeSound(1) }
-    Key { name: "quieter"; onPressed: root.nudgeSound(-1) }
-    Key { name: "brighter"; onPressed: root.nudgeLight(1) }
-    Key { name: "darker"; onPressed: root.nudgeLight(-1) }
+    Key { name: "louder"; onPressed: { root.nudgeSound(1); root.slideOpen("sound", true) } }
+    Key { name: "quieter"; onPressed: { root.nudgeSound(-1); root.slideOpen("sound", true) } }
+    Key { name: "brighter"; onPressed: { root.nudgeLight(1); root.slideOpen("light", true) } }
+    Key { name: "darker"; onPressed: { root.nudgeLight(-1); root.slideOpen("light", true) } }
     Key { name: "float"; onPressed: root.toggleFloat() }
     Key { name: "floatpage"; onPressed: { const now = root.currentItem(); if (now) now.hover ? root.floatBack(now) : root.floatOut(now) } }
     Key { name: "floatmove"; onPressed: root.grabStart("", "move"); onReleased: root.grabEnd() }
@@ -1210,6 +1215,31 @@ ShellRoot {
 
     property int brightness: -1
     function setLight(v) { brightness = v; ask("light", {value: Math.round(v)}) }
+    // ---- Sound and light in the last line: "sound", "light" or nothing. The strip leaves when it is no longer used.
+    property string slide: ""
+    property bool slideTyping: false
+    property bool slideBrief: false
+    function slideOpen(what, brief) { if (!expanded) return; slideBrief = !!brief && (slide === "" || slideBrief); slide = what; slideEnd.interval = brief ? 1500 : 2500; slideEnd.restart() }
+    Timer { id: slideEnd; onTriggered: if (root.slideTyping || lightStrip.held || soundStrip.held || !root.slideBrief && footOver.hovered) restart(); else root.slide = "" }
+    // A click opens the strip and closes it, pressing and pulling to the left sets it in one movement, the wheel too.
+    component SlideTool: Tool {
+        id: button
+        property string what
+        property var strip
+        property bool pulled: false
+        signal other()
+        signal step(int by)
+        size: 16; on: root.slide === what; preventStealing: true
+        acceptedButtons: Qt.LeftButton | Qt.RightButton
+        onPressed: pulled = false
+        onPositionChanged: mouse => {
+            if (!(pressedButtons & Qt.LeftButton) || !pulled && mouse.x > -6) return
+            if (!pulled) { pulled = true; root.slideOpen(what) }
+            Qt.callLater(() => strip.slideTo(button.mapToItem(strip, mouse.x, 0).x))
+        }
+        onClicked: mouse => mouse.button === Qt.RightButton ? other() : pulled ? undefined : root.slide === what && !root.slideBrief ? root.slide = "" : root.slideOpen(what)
+        onWheel: wheel => { root.slideOpen(what, true); step(wheel.angleDelta.y > 0 ? 1 : -1) }
+    }
     // Keys of the keyboard: the same steps as the strips, down to 1 %, then silence.
     function nudgeLight(by) { if (brightness >= 0) setLight(Math.max(1, Math.min(100, Logic.stepped(brightness, by, 5)))) }
     function nudgeSound(by) {
@@ -1227,7 +1257,6 @@ ShellRoot {
     // ---- System ------------------------------------------------------------------------
     property bool sizing: false
     // Up to half of the screen.
-    readonly property bool wide: !!panel.screen && panel.width > panel.screen.width / 4
     readonly property real barMost: Math.max(240, Math.round((panel.screen ? panel.screen.width : 1280) / 2))
     function sizeBar(w) {
         if (expanded !== w >= 110) { page = ""; endEdit(); expanded = w >= 110 }
@@ -1238,6 +1267,21 @@ ShellRoot {
     // Asks once more before the session stops.
     function power(action) { if (pendingPower === action) { pendingPower = ""; turnOff(action) } else pendingPower = action }
     // The rows close one by one while the computer stops: what is remembered must not change any more.
+    // Chrome stops as at the end of a session, then opens its pages again. Its rows wait for it, pins and places included.
+    function restartChrome() {
+        if (closing || starting || chromeStop.running) return
+        page = ""; endEdit(); note(); keep()
+        closing = true; reallyClosing.restart()
+        const w = windows.find(Logic.isChrome); chromeStop.pid = w ? w.pid : 0; chromeStop.running = true
+    }
+    Process {
+        id: chromeStop
+        // The one whose windows are here, never another Chrome.
+        property int pid: 0
+        command: ["sh", "-c", 'p=$0; [ "$p" -gt 1 ] || exit 0; kill "$p"; for i in $(seq 150); do kill -0 "$p" 2>/dev/null || exit 0; sleep .1; done; exit 1', String(pid)]
+        onExited: code => { root.closing = false; reallyClosing.stop(); if (code) return; root.soon = true; root.ask("away"); chromeStart.restart() }
+    }
+    Timer { id: chromeStart; interval: 300; onTriggered: root.run([Quickshell.env("VANTA_CHROME_BIN") || "google-chrome-stable", "--restore-last-session"]) }
     Timer { id: reallyClosing; interval: 60000; onTriggered: root.closing = false }
     function turnOff(action) { keep(); if (action === "reboot" || action === "poweroff") { closing = true; reallyClosing.restart() } run(action === "hibernate" ? ["vanta-hibernate"] : ["systemctl", action]) }
     readonly property var sink: Pipewire.defaultAudioSink
@@ -1681,7 +1725,7 @@ ShellRoot {
                 id: sheet
                 visible: root.expanded && root.page !== ""
                 // The page at the bottom leaves its place when there is not enough of it.
-                readonly property real others: foot.height + levels.height + (player.visible ? player.height + Px.gap : 0) + (zone.visible ? zone.height + Px.gap : 0) + (undo.visible ? undo.height + Px.gap : 0) + (cards.visible ? cards.height + Px.gap : 0) + Px.gap * 4
+                readonly property real others: foot.height + (player.visible ? player.height + Px.gap : 0) + (zone.visible ? zone.height + Px.gap : 0) + (undo.visible ? undo.height + Px.gap : 0) + (cards.visible ? cards.height + Px.gap : 0) + Px.gap * 4
                 readonly property real most: Px.at(Math.min(panel.height * .76, body.height - others))
                 readonly property real wanted: sheetPage.item ? sheetPage.item.implicitHeight : 0
                 height: Px.at(Math.min(wanted, most))
@@ -1858,61 +1902,70 @@ ShellRoot {
                 active: root.personal; visible: root.expanded && !!item && item.shown.length > 0
                 sourceComponent: Media { inSight: p => !!root.lowItem && root.playerItem(p) === root.lowItem; onOpened: player => root.openPlayer(player); onTyping: on => root.typing(on); tabOf: p => { const i = root.playerItem(p); return i && i.kind === "tab" ? root.tabs.find(t => t.id === i.id) || null : null }; onSounded: (tab, volume, mute) => root.setSound(tab, volume, mute) }
             }
-            // Always there: brightness and sound. In a bar wider than a quarter of the screen, on one line, sound on the left.
-            Cells {
-                id: levels
-                down: !root.wide; backwards: root.wide
-                visible: root.expanded && root.personal
-                Level { visible: root.brightness >= 0; glyph: root.kelvin === 6500 ? "\uf185" : "\uf186"; onTapped: root.night(root.kelvin === 6500 ? 3000 : 6500); value: Math.max(1, root.brightness); onTyping: on => root.typing(on); onPicked: v => root.setLight(v) }
-                Level {
-                    readonly property var audio: root.sink ? root.sink.audio : null
-                    visible: !!audio
-                    glyph: !audio || audio.muted ? "\uf6a9" : audio.volume < .34 ? "\uf026" : audio.volume < .67 ? "\uf027" : "\uf028"; off: !!audio && audio.muted; value: audio ? audio.volume * 100 : 0
-                    onTyping: on => root.typing(on)
-                    // The speaker opens the sound of each application, right above.
-                    onTapped: root.show("sound")
-                    onPicked: v => { audio.muted = false; audio.volume = v / 100 }
-                }
-            }
             // Date, state and tools, always on one line: the date gives up its last words when room is short.
+            // Light and sound open their strip on the left of their button, over the rest of the line.
             Cells {
                 id: foot
+                readonly property bool open: root.slide !== ""
+                // A little larger than the rest; narrower when the bar is.
+                readonly property int cell: !root.expanded ? 28 : panel.width < 320 ? 30 : 36
+                readonly property int tall: root.expanded ? 36 : 22
                 down: !root.expanded
+                HoverHandler { id: footOver }
+                Level {
+                    id: lightStrip
+                    visible: root.slide === "light"
+                    // Night light.
+                    glyph: root.kelvin === 6500 ? "\uf186" : "\uf185"; onTapped: root.night(root.kelvin === 6500 ? 3000 : 6500)
+                    value: Math.max(1, root.brightness); onPicked: v => { root.setLight(v); slideEnd.restart() }
+                    onTyping: on => { root.slideTyping = on; root.typing(on); slideEnd.restart() }
+                }
+                Level {
+                    id: soundStrip
+                    readonly property var audio: root.sink ? root.sink.audio : null
+                    visible: root.slide === "sound"
+                    // The sound of each application.
+                    glyph: "\uf141"; onTapped: { root.slide = ""; root.show("sound") }
+                    off: !!audio && audio.muted; value: audio ? audio.volume * 100 : 0
+                    onPicked: v => { audio.muted = false; audio.volume = v / 100; slideEnd.restart() }
+                    onTyping: on => { root.slideTyping = on; root.typing(on); slideEnd.restart() }
+                }
                 MouseArea {
                     id: dateHit
+                    visible: !foot.open
                     property real share: 1
-                    implicitHeight: root.expanded ? 28 : 22; hoverEnabled: true
+                    implicitHeight: foot.tall; hoverEnabled: true
                     onClicked: root.show("clock")
                     Rectangle { anchors.fill: parent; color: root.page === "clock" ? "#2b2b33" : dateHit.containsMouse ? "#212127" : "#1c1c21" }
-                    FontMetrics { id: dateSize; font.pixelSize: 12 }
+                    FontMetrics { id: dateSize; font.pixelSize: 14 }
                     Text {
                         anchors.fill: parent; leftPadding: root.expanded ? 8 : 0; horizontalAlignment: root.expanded ? Text.AlignLeft : Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight
                         text: root.expanded ? Logic.shorter(root.clockText, dateHit.width - 10, t => dateSize.advanceWidth(t)) : Qt.formatDateTime(clock.date, "HH:mm"); textFormat: Text.PlainText
-                        color: dateHit.containsMouse || root.page === "clock" ? "#ffffff" : root.ink; font { pixelSize: root.expanded ? 12 : 10; features: ({tnum: 1}) }
+                        color: dateHit.containsMouse || root.page === "clock" ? "#ffffff" : root.ink; font { pixelSize: root.expanded ? 14 : 10; features: ({tnum: 1}) }
                     }
                 }
                 // One block of their own: what comes later stays at this place.
                 Cells {
-                    property real own: root.tray.length * 28 + (root.tray.length - 1) * Px.gap
-                    visible: root.tray.length > 0; share: 0; down: foot.down
+                    property real own: root.tray.length * foot.cell + (root.tray.length - 1) * Px.gap
+                    visible: root.tray.length > 0 && !foot.open; share: 0; down: foot.down
                     Repeater {
                         model: ScriptModel { values: root.tray; objectProp: "key" }
                         delegate: MouseArea {
                             id: trayCell
                             required property var modelData
-                            implicitWidth: 28; implicitHeight: root.expanded ? 28 : 22; hoverEnabled: true
+                            implicitWidth: foot.cell; implicitHeight: foot.tall; hoverEnabled: true
                             acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
                             onClicked: mouse => root.trayPress(modelData, mouse.button, trayCell)
                             Rectangle { anchors.fill: parent; color: trayCell.pressed ? "#3a3a42" : trayCell.containsMouse ? "#2b2b33" : "#1c1c21" }
-                            Icon { anchors.centerIn: parent; width: 16; height: 16; sourceSize: Qt.size(32, 32); source: trayCell.modelData.icon }
+                            Icon { anchors.centerIn: parent; width: 18; height: 18; sourceSize: Qt.size(32, 32); source: trayCell.modelData.icon }
                         }
                     }
                 }
                 MouseArea {
                     id: chargeHit
                     readonly property color ink: root.page === "battery" || containsMouse || root.unplugged && root.charge <= 15 ? "#ffffff" : "#8b8b94"
-                    visible: root.hasBattery; hoverEnabled: true
-                    implicitHeight: root.expanded ? 28 : 22; implicitWidth: Math.max(28, chargeRow.implicitWidth + 8)
+                    visible: root.hasBattery && !foot.open; hoverEnabled: true
+                    implicitHeight: foot.tall; implicitWidth: Math.max(foot.cell, chargeRow.implicitWidth + 8)
                     onClicked: root.show("battery")
                     Rectangle { anchors.fill: parent; color: root.page === "battery" ? "#2b2b33" : chargeHit.containsMouse ? "#212127" : "#1c1c21" }
                     Row {
@@ -1920,7 +1973,7 @@ ShellRoot {
                         anchors.centerIn: parent
                         spacing: 2
                         // Held at its limit, the plug alone says it all.
-                        Text { visible: root.powerState === "held"; anchors.verticalCenter: parent.verticalCenter; text: "\uf1e6"; color: "#d4d4da"; font { family: "Font Awesome 6 Free"; styleName: "Solid"; weight: Font.Black; pixelSize: 12 } }
+                        Text { visible: root.powerState === "held"; anchors.verticalCenter: parent.verticalCenter; text: "\uf1e6"; color: "#d4d4da"; font { family: "Font Awesome 6 Free"; styleName: "Solid"; weight: Font.Black; pixelSize: root.expanded ? 15 : 12 } }
                         // The level is the picture, the number is written on it.
                         Item {
                             visible: root.powerState !== "held"; anchors.verticalCenter: parent.verticalCenter; width: 25; height: 13
@@ -1935,13 +1988,15 @@ ShellRoot {
                         }
                     }
                 }
-                Tool { visible: root.personal; size: 12; glyph: root.quiet ? "\uf1f6" : "\uf0f3"; badge: root.notes.length || ""; on: root.page === "notes" || root.notes.length > 0; onClicked: root.show("notes") }
-                Tool { visible: root.expanded && root.personal; size: 12; glyph: "\uf0ea"; on: root.page === "clipboard"; onClicked: root.show("clipboard") }
-                // Unfolded, the brightness icon is the switch.
-                Tool { visible: !root.expanded || !root.personal || root.brightness < 0; size: 12; glyph: "\uf186"; on: root.kelvin !== 6500; onClicked: root.night(root.kelvin === 6500 ? 3000 : 6500) }
-                Tool { size: 12; glyph: "\uf1de"; on: root.page === "settings"; onClicked: root.show("settings") }
+                Tool { visible: root.personal && !foot.open; implicitWidth: foot.cell; size: root.expanded ? 15 : 12; glyph: root.quiet ? "\uf1f6" : "\uf0f3"; badge: root.notes.length || ""; on: root.page === "notes" || root.notes.length > 0; onClicked: root.show("notes") }
+                Tool { visible: root.expanded && root.personal && !foot.open; implicitWidth: foot.cell; size: root.expanded ? 15 : 12; glyph: "\uf0ea"; on: root.page === "clipboard"; onClicked: root.show("clipboard") }
+                SlideTool { implicitWidth: foot.cell; implicitHeight: foot.tall; what: "light"; strip: lightStrip; visible: root.expanded && root.personal && root.brightness >= 0; glyph: root.kelvin === 6500 ? "\uf185" : "\uf186"; onOther: root.night(root.kelvin === 6500 ? 3000 : 6500); onStep: by => root.nudgeLight(by) }
+                SlideTool { implicitWidth: foot.cell; implicitHeight: foot.tall; what: "sound"; strip: soundStrip; visible: root.expanded && root.personal && !!soundStrip.audio; glyph: !soundStrip.audio || soundStrip.audio.muted ? "\uf6a9" : soundStrip.audio.volume < .34 ? "\uf026" : soundStrip.audio.volume < .67 ? "\uf027" : "\uf028"; onOther: soundStrip.audio.muted = !soundStrip.audio.muted; onStep: by => root.nudgeSound(by) }
+                // Folded, there is no room for a strip: only the night light.
+                Tool { visible: !root.expanded || !root.personal || root.brightness < 0; implicitWidth: foot.cell; size: root.expanded ? 15 : 12; glyph: "\uf186"; on: root.kelvin !== 6500; onClicked: root.night(root.kelvin === 6500 ? 3000 : 6500) }
+                Tool { implicitWidth: foot.cell; size: root.expanded ? 15 : 12; glyph: "\uf1de"; on: root.page === "settings"; onClicked: root.show("settings") }
                 // Folding is in the settings; unfolding has to be here.
-                Tool { visible: !root.expanded; size: 12; glyph: "\uf101"; onClicked: root.toggle() }
+                Tool { visible: !root.expanded; implicitWidth: foot.cell; size: root.expanded ? 15 : 12; glyph: "\uf101"; onClicked: root.toggle() }
             }
             }
         }
@@ -2130,7 +2185,7 @@ ShellRoot {
     // programs, and of Windows ones, come from vanta-service.
     property var oldTray: []
     readonly property var tray: !personal ? [] : SystemTray.items.values.filter(i => i.status !== Status.Passive && !/chrom/i.test(i.id + i.title) && !windows.some(w => Logic.sameApp(w.class || "", i.id + " " + i.title))).map(i => ({key: i.id, icon: i.icon, item: i}))
-        .concat(oldTray.map(o => ({key: "x" + o.id, icon: o.icon, id: o.id}))).slice(0, Math.max(2, Math.floor((panel.width - 170) / 29)))
+        .concat(oldTray.map(o => ({key: "x" + o.id, icon: o.icon, id: o.id}))).slice(0, Math.max(2, Math.floor((panel.width - 300) / 37)))
     function trayPress(t, button, source) {
         if (t.item) {
             if (button === Qt.MiddleButton) t.item.secondaryActivate()

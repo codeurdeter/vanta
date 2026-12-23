@@ -213,9 +213,11 @@ function choices(query, items, apps, actions, files, web) {
     if (ask && typed.startsWith("?")) return ask.question ? [ask] : []
     const main = {key: "web", kind: "web", search: search, text: search ? "Search “" + typed + "”" : "Go to " + typed, url: address}
     const hints = !search ? [] : ((web || {}).hints || []).filter(h => plainText(h.text) !== q).slice(0, 5).map(h => ({key: "s" + h.text, kind: "web", search: !h.url, text: h.text, url: h.url || "https://www.google.com/search?q=" + encodeURIComponent(h.text)}))
-    return best.map(row).concat(first.map(file))
+    // The whole name of a command: that command, before any search.
+    const named = q.length < 4 ? [] : (actions || []).filter(a => plainText(a.text) === q)
+    return named.map(a => ({key: "c" + a.id, kind: "action", text: a.text, action: a})).concat(best.map(row), first.map(file))
         .concat(there, site ? [site] : [], ask && search && /\S\s*\?$/.test(typed) ? [ask, main] : ask && search && q.length > 2 ? [main, ask] : [main])
-        .concat(q.length < 2 ? [] : (actions || []).filter(a => plainText(a.text + " " + a.words).split(/[\s-]+/).some(w => w.startsWith(q)) || plainText(a.text).startsWith(q)).map(a => ({key: "c" + a.id, kind: "action", text: a.text, action: a})))
+        .concat(q.length < 2 ? [] : (actions || []).filter(a => !named.includes(a)).filter(a => plainText(a.text + " " + a.words).split(/[\s-]+/).some(w => w.startsWith(q)) || plainText(a.text).startsWith(q)).map(a => ({key: "c" + a.id, kind: "action", text: a.text, action: a})))
         .concat(open.filter(o => !there.includes(o)))
         .concat(hints, known.pages)
         .concat(found.filter(a => !best.includes(a)).map(row))

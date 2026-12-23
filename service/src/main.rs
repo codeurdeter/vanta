@@ -16,12 +16,15 @@ pub fn tell(event: Value) {
 
 fn main() {
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    let mut link = None;
     if let (Some(root), Some(secret)) = (env("VANTA_BRIDGE_ROOT"), env("VANTA_UI_TOKEN")) {
         let settings = env("VANTA_SETTINGS_PATH").unwrap_or_else(|| env("XDG_CONFIG_HOME").unwrap_or_else(|| env("HOME").unwrap_or_default() + "/.config") + "/vanta/settings.json");
-        let ready = bridge::Bridge::new(root.into(), secret, settings.into(), env("VANTA_KEEP_FULLSCREEN").as_deref() == Some("1")).and_then(bridge::Bridge::start);
-        if let Err(e) = ready {
-            eprintln!("bridge: {e}");
-            std::process::exit(1)
+        match bridge::Bridge::new(root.into(), secret, settings.into(), env("VANTA_KEEP_FULLSCREEN").as_deref() == Some("1")).and_then(|b| b.clone().start().map(|_| b)) {
+            Ok(b) => link = Some(b),
+            Err(e) => {
+                eprintln!("bridge: {e}");
+                std::process::exit(1)
+            }
         }
     }
     let system: &'static system::System = Box::leak(Box::new(system::System::new()));
@@ -40,6 +43,11 @@ fn main() {
             Some("status") => {
                 system.tell_keys();
                 tell(system.status())
+            }
+            Some("away") => {
+                if let Some(b) = &link {
+                    b.away()
+                }
             }
             Some("x11") => tray.start(),
             Some("tray") => tray.click(n("id") as u32, n("button") as u8, n("x") as i16, n("y") as i16, n("times").clamp(1, 2)),

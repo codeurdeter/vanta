@@ -112,6 +112,14 @@ impl Bridge {
         }
     }
 
+    /// Chrome was just stopped on purpose: no need to wait for its silence.
+    pub fn away(&self) {
+        let mut s = self.lock();
+        (s.last, s.initialized, s.tabs) = (None, false, Vec::new());
+        s.orders.clear();
+        s.revision += 1;
+        self.news.notify_all()
+    }
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap()
     }
