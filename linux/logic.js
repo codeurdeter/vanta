@@ -41,6 +41,13 @@ function shortUrl(url) {
     return m ? m[1] : /^chrome:\/\/newtab/i.test(url || "") ? "" : url || ""
 }
 
+// The same page, for one asked by a program: the secret of VS Code (tkn) leaves the address once it is open. What must
+// be opened in it (payload) is always asked again.
+function samePage(open, asked) {
+    const cut = u => { const m = /^(https?:\/\/[^/?#]+)\/*([^?#]*)\??([^#]*)/i.exec(u || ""); return m ? m[1].toLowerCase() + "/" + m[2] + "?" + m[3].split("&").filter(p => p && !/^tkn=/.test(p)).map(p => { try { return decodeURIComponent(p) } catch(e) { return p } }).sort().join("&") : "" }
+    return !!cut(open) && !/[?&]payload=/.test(asked) && cut(open) === cut(asked)
+}
+
 function chromeTitle(w, title) { return !!title && (w.title === title || (w.title || "").startsWith(title + " - ")) }
 
 // Which compositor window shows which Chrome window: by title, then by elimination.

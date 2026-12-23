@@ -277,3 +277,9 @@ test('the whole name of a command comes before a search', () => {
   assert.equal(L.choices('Restart Chrome',[],[],actions,[],{})[0].key,'cr');
   assert.equal(L.choices('restart',[],[],actions,[],{})[0].kind,'web');
 });
+test('a page asked by a program is found again', () => {
+  const at='http://127.0.0.1:9990/?folder=/home/me/my%20work';
+  assert.ok(L.samePage(at,'http://127.0.0.1:9990/?tkn=abc&folder=/home/me/my%20work')); assert.ok(L.samePage(at.replace(/\/home/g,'%2Fhome'),at));
+  assert.ok(!L.samePage(at,'http://127.0.0.1:9990/?folder=/home/me')); assert.ok(!L.samePage('',''));
+  assert.ok(!L.samePage(at,at+'&payload=x'));
+});

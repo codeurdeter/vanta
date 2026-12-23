@@ -5,6 +5,14 @@ root=$PWD
 [[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]] || { echo 'Start inside Hyprland.' >&2; exit 1; }
 for cmd in python3 hyprctl od; do command -v "$cmd" >/dev/null || { echo "Missing: $cmd" >&2; exit 1; }; done
 qs=$(command -v qs || command -v quickshell)
+# The program behind the bar: installed next to it, or built here from the sources.
+export VANTA_SERVICE=
+for f in "$root/bin/vanta-service" "$root/service/target/release/vanta-service"; do [[ -x $f ]] && { VANTA_SERVICE=$f; break; }; done
+if [[ -z $VANTA_SERVICE ]]; then
+  command -v cargo >/dev/null || { echo 'Missing: vanta-service. Install Rust, then start again: it is built the first time.' >&2; exit 1; }
+  (cd "$root/service" && cargo build --release --locked) >&2
+  VANTA_SERVICE=$root/service/target/release/vanta-service
+fi
 data=${XDG_CONFIG_HOME:-$HOME/.config}/vanta
 install -d -m700 "$data"
 if [[ $# -eq 1 && "$1" =~ ^[a-p]{32}$ ]]; then

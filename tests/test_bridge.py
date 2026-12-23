@@ -65,10 +65,9 @@ class BridgeTest(unittest.TestCase):
             self.assertEqual(policy['ExtensionSettings'][eid]['installation_mode'],'force_installed')
             self.assertEqual(set(policy),{'ExtensionSettings'})
             ET.parse(out/'ext'/eid/'update.xml')
-            # The same talk with both: the Rust one when it is built, the Python one everywhere.
             rust=ROOT/'service/target/release/vanta-service'
-            for name, command in [('python',[sys.executable,str(ROOT/'core/bridge.py')])]+([('rust',[str(rust)])] if rust.exists() else []):
-                with self.subTest(name): self.talk(out, eid, crx, command)
+            self.assertTrue(rust.exists(),'build it first: cargo build --release in service/')
+            self.talk(out, eid, crx, [str(rust)])
 
     def talk(self, out, eid, crx, command):
         env=dict(os.environ,VANTA_BRIDGE_ROOT=str(out),VANTA_UI_TOKEN='test-ui-token',VANTA_SETTINGS_PATH=str(out/'settings.json')); env.pop('DISPLAY',None)
@@ -104,10 +103,10 @@ class BridgeTest(unittest.TestCase):
             refused(403,lambda:urllib.request.urlopen(urllib.request.Request(base+'/health',headers={'Host':'evil.example'}),timeout=3))
             post('/state',[{'id':42},{'id':7,'title':'Sign in','popup':True}])
             self.assertEqual([[t['id'] for t in ui('/ui/state')[k]] for k in ('tabs','popups')],[[42],[7]])
-            for order in [{'op':'activate_tab','id':42,'quick':True},{'op':'go_back'},{'op':'sound','id':7,'volume':40},{'op':'create_tab','url':'https://a.b/?q=1','quiet':True},{'op':'move_tab','id':7,'index':0}]:
+            for order in [{'op':'activate_tab','id':42,'quick':True},{'op':'go_back'},{'op':'sound','id':7,'volume':40},{'op':'sound','id':7,'play':False},{'op':'sound','id':7,'time':12.5},{'op':'sound','id':7,'step':-1},{'op':'create_tab','url':'https://a.b/?q=1','quiet':True},{'op':'move_tab','id':7,'index':0}]:
                 self.assertEqual(ui('/ui/command',order),{})
                 self.assertEqual(post('/poll',{})['commands'],[order])
-            for wrong in [{'op':'sound','id':7,'volume':400},{'op':'sound','id':7,'mute':1},{'op':'bad'},{'op':'close_tab'},{'op':'create_tab','url':'file:///etc/passwd'},{'op':'move_tab','id':7,'index':-1},{'op':'set_bar','width':'wide'}]:
+            for wrong in [{'op':'sound','id':7,'volume':400},{'op':'sound','id':7,'mute':1},{'op':'sound','id':7,'play':1},{'op':'sound','id':7,'time':-4},{'op':'sound','id':7,'time':'1'},{'op':'sound','id':7,'step':3},{'op':'bad'},{'op':'close_tab'},{'op':'create_tab','url':'file:///etc/passwd'},{'op':'move_tab','id':7,'index':-1},{'op':'set_bar','width':'wide'}]:
                 refused(400,lambda:ui('/ui/command',wrong))
             since=ui('/ui/events?since=-1')
             self.assertEqual((since['extension'],since['online'],since['settings']['compact']),(eid,True,False))

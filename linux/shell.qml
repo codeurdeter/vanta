@@ -1016,6 +1016,17 @@ ShellRoot {
         asked = null; askedEnd.stop()
         send("activate_tab", {id: t.id}); send("navigate_active", {url: url})
     }
+    // The bar hides the menu of Chrome: its own pages are commands here.
+    function chromePage(path) { if (online) { opening = tabs.map(t => t.id); openingEnd.restart() } createTab("chrome://" + path) }
+    function openPage(url) {
+        if (!/^https?:\/\//i.test(url)) return false
+        const there = all.find(i => i.kind === "tab" && Logic.samePage(i.url, url))
+        if (there) { open(there); return true }
+        page = ""; endEdit()
+        if (online) { opening = tabs.map(t => t.id); openingEnd.restart() }
+        createTab(url)
+        return true
+    }
     function goTo(url) {
         if (/^chrome:\/\/restart\/?$/i.test(url)) return restartChrome()
         const fresh = newTab
@@ -1062,6 +1073,12 @@ ShellRoot {
         {id: "low", text: lowItem && lowItem.active ? "Open this page large again" : "Put this page at the bottom", words: "picture in picture pip mini video player small keep in sight bas image incrustation", glyph: "\uf26c", run: () => lowToggle()},
         {id: "space", text: "New space", words: "group workspace espace groupe", glyph: "\uf5fd", run: () => newSpace(null)},
         {id: "restart-chrome", text: "Restart Chrome", words: "browser relaunch update redemarrer relancer navigateur chrome://restart", glyph: "\uf2f9", run: () => restartChrome()},
+        {id: "chrome-settings", text: "Chrome settings", words: "options preferences reglages parametres navigateur browser", glyph: "\uf013", run: () => chromePage("settings")},
+        {id: "chrome-sites", text: "Chrome site permissions", words: "options camera micro notifications pop-ups picture autorisations sites reglages", glyph: "\uf013", run: () => chromePage("settings/content")},
+        {id: "chrome-extensions", text: "Chrome extensions", words: "options add-ons modules", glyph: "\uf12e", run: () => chromePage("extensions")},
+        {id: "chrome-passwords", text: "Chrome passwords", words: "options mots de passe motdepasse", glyph: "\uf084", run: () => chromePage("password-manager/passwords")},
+        {id: "chrome-downloads", text: "Chrome downloads", words: "telechargements fichiers", glyph: "\uf019", run: () => chromePage("downloads")},
+        {id: "chrome-history", text: "Chrome history", words: "historique", glyph: "\uf1da", run: () => chromePage("history")},
         {id: "gather", text: "Gather all tabs", words: "chrome window regrouper", glyph: "\uf066", run: () => send("merge_panes")},
         {id: "suspend", group: "power", tile: "Sleep", text: "Sleep", words: "suspend veille", glyph: "\uf236", power: true},
         {id: "hibernate", text: "Hibernate", words: "hiberner", glyph: "\uf7a2", power: true},
@@ -1307,10 +1324,10 @@ ShellRoot {
     SystemClock { id: clock; precision: /s/.test(root.clockFormat.replace(/'[^']*'/g, "")) ? SystemClock.Seconds : SystemClock.Minutes }
 
     // One small program does everything outside of the drawing: the link with Chrome, the light, the state of the
-    // system, the icons of old programs. Not built yet, the link alone works, in Python.
+    // system, the icons of old programs. start.sh gives its place.
     Process {
         id: service
-        command: ["sh", "-c", 'for f in "$0/bin/vanta-service" "$0/service/target/release/vanta-service"; do [ -x "$f" ] && exec "$f"; done; exec python3 "$0/core/bridge.py"', Quickshell.shellDir + "/.."]
+        command: [Quickshell.env("VANTA_SERVICE") || Quickshell.shellDir + "/../service/target/release/vanta-service"]
         running: true; stdinEnabled: true
         stdout: SplitParser { onRead: line => root.served(line) }
         onExited: { root.oldTray = []; serviceRestart.restart() }
@@ -1372,6 +1389,8 @@ ShellRoot {
         target: "vanta"
         function toggle(): void { root.toggle() }
         function url(): void { root.edit(false) }
+        // From a program (vanta-open): this page, in its own tab when it is already open.
+        function page(url: string): string { return root.openPage(url) ? "ok" : "no" }
         function search(): void { root.edit(true) }
         function pane(): void { root.newPane() }
         function split(): void { root.splitToggle() }
