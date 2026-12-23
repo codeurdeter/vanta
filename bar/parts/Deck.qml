@@ -13,6 +13,8 @@ Column {
     // A page of Chrome, and whether the whole page is silent.
     property bool tab: false
     property bool muted: false
+    // Everything on one line.
+    property bool flat: false
     property color ink: "#a5a5ae"
     property bool buttons: inPage || !!player
     property bool strip: !!sound || byPlayer || !!audio
@@ -32,6 +34,15 @@ Column {
     readonly property bool movable: length > 0 && (inPage || !!player && player.canSeek)
     readonly property int step: width < 300 ? 26 : 31
     component Key: Tool { bare: true; size: 16; idle: deck.ink; implicitWidth: deck.step }
+    component Moment: Track {
+        readonly property real share: 2
+        ink: deck.ink; to: Math.max(1, deck.length); notch: 10; fixed: !deck.movable; value: deck.place
+        onSettled: v => deck.inPage ? deck.told({time: v}) : deck.player.position = v
+    }
+    component Stamp: Text {
+        property var of
+        leftPadding: 10; rightPadding: 10; verticalAlignment: Text.AlignVCenter; text: Logic.clock(of.shown) + " / " + Logic.clock(of.to); color: of.awake ? "#ffffff" : deck.ink; font { pixelSize: 11; features: ({tnum: 1}) }
+    }
     // The volume is the one of the video itself, the same slider as in its page. Without one, the volume of the program.
     Cells {
         width: parent.width
@@ -40,6 +51,9 @@ Column {
         Key { visible: deck.buttons; enabled: deck.player ? deck.player.canGoNext : deck.inPage && !!deck.sound.steps; glyph: "skip-forward"; onClicked: deck.player ? deck.player.next() : deck.told({step: 1}) }
         Key { visible: deck.movable; word: "\u221210"; onClicked: deck.move(-10) }
         Key { visible: deck.movable; word: "+30"; onClicked: deck.move(30) }
+        Item { visible: beside.visible; implicitWidth: 8; implicitHeight: 1 }
+        Moment { id: beside; visible: deck.flat && deck.length > 0 }
+        Stamp { visible: beside.visible; of: beside }
         Key { visible: deck.strip; size: 16; glyph: volume.off ? "volume-x" : "volume-2"; onClicked: if (deck.muted || deck.tab && !deck.sound) deck.silenced(); else if (deck.sound) deck.told({mute: !deck.sound.muted}); else if (deck.audio) { const m = !deck.audio.muted; deck.nodes.forEach(n => n.audio.muted = m) } }
         Track {
             id: volume
@@ -51,16 +65,11 @@ Column {
         }
         Text { visible: deck.strip; readonly property real own: 36; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; rightPadding: 10; text: Math.round(volume.shown); color: volume.awake ? "#ffffff" : volume.off ? "#4a4a53" : deck.ink; font { pixelSize: 11; features: ({tnum: 1}) } }
     }
-    // The moment it is at, alone on its line.
+    // The moment it is at, alone on its line when there is no room beside the buttons.
     Cells {
-        visible: deck.length > 0; width: parent.width
+        visible: !deck.flat && deck.length > 0; width: parent.width
         Item { implicitWidth: 12; implicitHeight: 1 }
-        Track {
-            id: time
-            readonly property real share: 1
-            implicitHeight: 22; ink: deck.ink; to: Math.max(1, deck.length); notch: 10; fixed: !deck.movable; value: deck.place
-            onSettled: v => deck.inPage ? deck.told({time: v}) : deck.player.position = v
-        }
-        Text { leftPadding: 10; rightPadding: 10; verticalAlignment: Text.AlignVCenter; text: Logic.clock(time.shown) + " / " + Logic.clock(time.to); color: time.awake ? "#ffffff" : deck.ink; font { pixelSize: 11; features: ({tnum: 1}) } }
+        Moment { id: under; implicitHeight: 22 }
+        Stamp { of: under }
     }
 }

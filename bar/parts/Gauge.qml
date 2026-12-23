@@ -7,6 +7,7 @@ Rectangle {
     property string glyph
     property real value: 0
     property bool off: false
+    // Awake for a moment: it was changed from the keyboard.
     property bool lit: false
     property real share: 1
     readonly property bool held: line.pressed
@@ -14,10 +15,7 @@ Rectangle {
     // A click on the sign, and a right click anywhere.
     signal tapped()
     signal other()
-    // Changed from the keyboard: it wakes up for a moment.
-    function flash() { lit = true; calm.restart() }
-    Timer { id: calm; interval: 1200; onTriggered: gauge.lit = false }
-    implicitHeight: 32; color: "#1c1c21"
+    implicitHeight: 36; color: "#1c1c21"
     readonly property bool awake: lit || over.hovered || held
     readonly property bool roomy: width >= 110
     HoverHandler { id: over }

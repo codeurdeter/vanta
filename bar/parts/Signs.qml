@@ -67,6 +67,7 @@ Singleton {
         "settings": "\ue154",
         "skip-back": "\ue15f",
         "skip-forward": "\ue160",
+        "sliders-horizontal": "\ue29a",
         "smartphone": "\ue163",
         "snowflake": "\ue165",
         "square": "\ue167",

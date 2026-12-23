@@ -3,7 +3,8 @@
     npm pack lucide-static && tar -xzf lucide-static-*.tgz
     python tools/icons.py package        # needs fonttools
 
-To add an icon: write its Lucide name in the list, run this again.
+To add an icon: write its Lucide name in the list, run this again and restart the bar
+(one that runs keeps the font it has read).
 """
 import json, pathlib, shutil, sys
 from fontTools import subset
@@ -14,7 +15,7 @@ arrow-left arrow-right battery battery-charging bed bell bell-off bluetooth calc
 chevrons-right circle clipboard clock cloud code copy crop download ellipsis eye eye-off file folder-open gamepad-2 globe
 headphones history key-round keyboard laptop layers lock message-circle mic mic-off minimize-2 minus monitor moon mouse
 music network pause picture-in-picture-2 play plug plus power puzzle rotate-ccw rotate-cw scan-text search settings
-skip-back skip-forward smartphone snowflake square sun tablet terminal trash-2 undo-2 video volume volume-1 volume-2 volume-x
+skip-back skip-forward sliders-horizontal smartphone snowflake square sun tablet terminal trash-2 undo-2 video volume volume-1 volume-2 volume-x
 wifi x zap
 """.split()
 

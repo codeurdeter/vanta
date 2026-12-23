@@ -32,6 +32,10 @@ ShellRoot {
     // Every open row, and those of the current space.
     property var all: []
     property var items: []
+    // The list follows the page on the screen: its row is always in sight, and what can be done with a tab too.
+    readonly property string activeRow: { const i = listed.find(i => i.active); return i ? i.key : "" }
+    onActiveRowChanged: inSight.restart()
+    Timer { id: inSight; interval: 50; onTriggered: { const n = root.drag ? -1 : root.listed.findIndex(i => i.key === (root.options || root.activeRow)); if (n >= 0) list.positionViewAtIndex(n, ListView.Contain) } }
     // Rows really drawn: an empty place is only a number in memory, seen while it is on screen.
     readonly property var listed: items.filter(i => !i.low && (i.kind !== "gap" || blank && i.key === gapAt))
     // Pages floating above the others, shown apart.
@@ -42,6 +46,8 @@ ShellRoot {
     property string pendingPower: ""
     property var workspaces: []
     property int barWidth: 240
+    // From a quarter of the screen, what is wide goes side by side and gives its height to the pages.
+    readonly property bool broad: expanded && !!panel.screen && panel.width >= panel.screen.width / 4
     property int revision: -1
     property bool settingsLoaded: false
     property string query: ""
@@ -61,6 +67,8 @@ ShellRoot {
     property var dragOut: null
     // Below the list: at the bottom of the bar.
     property bool overLow: false
+    // The page of the bar whose place it would take there, once there are two.
+    property var overWhom: null
     // Rows are text only; pictures are for the folded bar, where there is no text. (true shows both)
     property bool rowIcons: false
     readonly property bool pictured: rowIcons || !expanded
@@ -416,7 +424,7 @@ ShellRoot {
             if (!root.online && root.waiting.some(r => r.kind === "tab") && interval !== 6000) { restart(); return }
             root.pairs = Logic.joins(root.placed)
             root.refloat = Object.keys(root.placed).filter(k => root.placed[k].hover).map(k => ({key: k, box: root.placed[k].hover, kept: !!root.placed[k].kept}))
-            root.relow = Object.keys(root.placed).filter(k => root.placed[k].low).map(k => ({key: k, height: root.placed[k].low}))
+            root.relow = Object.keys(root.placed).filter(k => root.placed[k].low).slice(0, root.lowLimit).map(k => ({key: k, height: root.placed[k].low}))
             const last = Object.keys(root.placed).find(k => root.placed[k].key === root.wanted)
             root.wanted = last || ""
             const lost = root.waiting.filter(r => (r.pin || r.low) && r.kind === "tab")
@@ -862,16 +870,29 @@ ShellRoot {
         property var asked: null
         stdout: StdioCollector { onStreamFinished: { const u = lowFrame.asked, s = Number(text); root.lowRead = Object.assign({}, root.lowRead, {[u.address]: u.title}); if (s > .1) root.lowSet(u.key, {shape: 1 / s, height: 0}) } }
     }
-    function lowPut(item, height) {
+    // Two at most: a third one takes the place of the one said, or of the one that is there for the longest time, which goes
+    // where the new one was, in the list or on the screen.
+    readonly property int lowLimit: 2
+    function lowOldest() { const k = Object.keys(lows).find(k => glued.some(i => i.key === k)); return glued.find(i => i.key === k) || null }
+    function lowPut(item, height, other) {
         if (!item || item.kind === "gap" || item.born || item.low || detaching) return
+        if (glued.length < lowLimit) return lowInto(item, height, null, true)
+        const out = glued.find(i => i.key === other) || lowOldest(), now = backItem(), front = item.shown || !now ? out.key : now.key, first = glued[0].key === out.key
+        order = order.map(k => k === item.key ? out.key : k === out.key ? item.key : k)
+        lowEnd(out, () => { const again = all.find(i => i.key === item.key); if (again) lowInto(again, height, front, first) })
+    }
+    // Above the one that is already there, which does not move, or below it.
+    function lowInto(item, height, front, first) {
         page = ""; endEdit()
-        const now = backItem()
+        const now = front ? all.find(i => i.key === front) : backItem()
         const behind = now && now.key !== item.key ? now : lastItem(item.key) || pages.find(i => i.key !== item.key)
-        const seen = item.shown, was = winOf(item)
+        const seen = item.shown || !!front, was = winOf(item)
         const shape = was && !Logic.bends(was) ? !was.floating ? .5625 : Math.max(.2, Math.min(2, was.size[1] / Math.max(1, was.size[0]))) : .75
         if (item.kind === "tab") lowTabs[item.id] = true
         ownWindow(item, a => {
             const fresh = a !== item.address
+            const there = glued.find(i => i.key !== item.key)
+            if (there) { order = order.filter(k => k !== item.key); order.splice(order.indexOf(there.key) + (first ? 0 : 1), 0, item.key) }
             lows = Object.assign({}, lows, {[item.key]: {height: height > 1 ? height : 0, shape: shape, fill: 0}})
             lowHold.restart()
             if (item.hover) dispatch(['hl.dsp.window.pin({action="disable",' + win(a) + '})', 'hl.dsp.window.tag({tag="-hover",' + win(a) + '})'])
@@ -906,6 +927,7 @@ ShellRoot {
         // Still laid in the bar by the compositor (the bar was restarted, or the page was not recognised at once): shown again.
         const back = all.filter(i => !i.low && !i.hover && i.kind !== "gap" && Logic.docked(winOf(i)))
         if (back.length) { const l = Object.assign({}, lows); for (const i of back) l[i.key] = {height: 0, shape: Logic.bends(winOf(i)) ? .75 : .5625, fill: 0}; lows = l; return Qt.callLater(refresh) }
+        if (glued.length > lowLimit) { const front = backItem(); return lowEnd(lowOldest(), () => { const b = front && all.find(i => i.key === front.key); if (b) open(b) }) }
         for (const key of Object.keys(lows)) {
             const i = all.find(i => i.key === key)
             if (!i) { if (online || key[0] === "w") lowDrop(key); continue }
@@ -914,7 +936,7 @@ ShellRoot {
             if (i.kind === "tab" && !i.paneActive) return lowEnd(i)
             if (!Logic.docked(winOf(i))) dock(i.address)
         }
-        lowPlace()
+        lowPlace(); lowLook()
     }
     property var relow: []
 
@@ -927,6 +949,7 @@ ShellRoot {
         if (x !== undefined) dragX = x
         dragY = y; overSpace = over_ || ""
         overLow = !dragOut && !overSpace && y > list.height
+        overWhom = overLow && !drag.low && glued.length >= lowLimit ? glued[glue.indexAt(1, y - bottom.y - glue.y + glue.contentY)] || lowOldest() : null
         if (dragOut || overLow) { hold.stop(); overKey = ""; mergeKey = ""; edgeScroll.stop(); return }
         const at = rowAt(y + list.contentY), over = at && listed[at.index], part = at ? at.part : 0
         // The edges of a row are the places before and after it.
@@ -939,11 +962,11 @@ ShellRoot {
         edgeScroll.running = (y < 20 && list.contentY > 0) || (y > list.height - 20 && list.contentY < list.contentHeight - list.height)
     }
     function dragEnd() {
-        const item = drag, target = items.find(i => i.key === mergeKey), index = dropIndex, rows = listed, to = overSpace, out = dragOut, down = overLow, leave = dropOut
+        const item = drag, target = items.find(i => i.key === mergeKey), index = dropIndex, rows = listed, to = overSpace, out = dragOut, down = overLow, whom = overWhom ? overWhom.key : "", leave = dropOut
         cancelDrag()
         if (down) {
             // Among those at the bottom, before the one under the pointer; after them all from the list.
-            if (!item.low) { refresh(); return lowPut(items.find(i => i.key === item.key)) }
+            if (!item.low) { refresh(); return lowPut(items.find(i => i.key === item.key), 0, whom) }
             const at = glue.indexAt(1, dragY - bottom.y - glue.y + glue.contentY), one = at >= 0 ? glued[at] : null
             if (one && one.key !== item.key) order = Logic.moved(order, item.key, order.indexOf(one.key) + (glued.findIndex(i => i.key === item.key) < at ? 1 : 0))
             return refresh()
@@ -967,7 +990,7 @@ ShellRoot {
         if (item.kind === "tab") setting("move_tab", {id: item.id, index: Logic.tabIndex(all, order, item)})
         refresh(); arrange()
     }
-    function cancelDrag() { drag = null; dragOut = null; overLow = false; overSpace = ""; overKey = ""; mergeKey = ""; dropIndex = -1; hold.stop(); edgeScroll.stop() }
+    function cancelDrag() { drag = null; dragOut = null; overLow = false; overWhom = null; overSpace = ""; overKey = ""; mergeKey = ""; dropIndex = -1; hold.stop(); edgeScroll.stop() }
     Timer { id: hold; interval: 500; onTriggered: root.mergeKey = root.overKey }
     Timer {
         id: edgeScroll; interval: 16; repeat: true
@@ -1076,6 +1099,11 @@ ShellRoot {
         onExited: code => { if (root.talk && root.talk.busy) root.talk = Logic.heard(root.talk, JSON.stringify({type: "result", is_error: true, result: root.talk.turns[root.talk.turns.length - 1].answer || "Claude did not answer. Check the connection, or open a terminal and type: claude"})) }
     }
     function talkOn() { const id = talk.id; endEdit(); terminal([tool, "ask", "resume", id]) }
+
+    // "light" or "sound", for a moment after their keys.
+    property string flashed: ""
+    function flash(which) { flashed = which; flashEnd.restart() }
+    Timer { id: flashEnd; interval: 1200; onTriggered: root.flashed = "" }
 
     // ---- Panels: one at a time, opening under the first lines, over the tabs, which do not move -
     // Left by their cross, Escape, their icon again, or a click anywhere else.
@@ -1244,7 +1272,7 @@ ShellRoot {
         const time = inPage ? s.duration > 0 : !!p && p.positionSupported && p.lengthSupported && p.length > 0 && p.length < 360000
         return inPage || p || strip ? {buttons: inPage || !!p, strip: strip, time: time} : null
     }
-    function deckTall(i) { const p = deckParts(i); return p ? Px.at(28) + (p.time ? Px.at(22) : 0) + Px.gap : 0 }
+    function deckTall(i) { const p = deckParts(i); return p ? Px.at(28) + (p.time && !broad ? Px.at(22) : 0) + Px.gap : 0 }
     function deck(item) {
         const next = Object.assign({}, decks)
         if (next[item.key]) delete next[item.key]; else next[item.key] = true
@@ -1348,10 +1376,10 @@ ShellRoot {
     Key { name: "keys"; onPressed: root.show("keys") }
     Key { name: "undo"; onPressed: root.undoClose() }
     Key { name: "click"; onPressed: root.clicked() }
-    Key { name: "louder"; onPressed: { root.nudgeSound(1); soundGauge.flash() } }
-    Key { name: "quieter"; onPressed: { root.nudgeSound(-1); soundGauge.flash() } }
-    Key { name: "brighter"; onPressed: { root.nudgeLight(1); lightGauge.flash() } }
-    Key { name: "darker"; onPressed: { root.nudgeLight(-1); lightGauge.flash() } }
+    Key { name: "louder"; onPressed: { root.nudgeSound(1); root.flash("sound") } }
+    Key { name: "quieter"; onPressed: { root.nudgeSound(-1); root.flash("sound") } }
+    Key { name: "brighter"; onPressed: { root.nudgeLight(1); root.flash("light") } }
+    Key { name: "darker"; onPressed: { root.nudgeLight(-1); root.flash("light") } }
     Key { name: "float"; onPressed: root.toggleFloat() }
     Key { name: "floatpage"; onPressed: { const now = root.currentItem(); if (now) now.hover ? root.floatBack(now) : root.floatOut(now) } }
     Key { name: "floatmove"; onPressed: root.grabStart("", "move"); onReleased: root.grabEnd() }
@@ -1532,7 +1560,7 @@ ShellRoot {
             readonly property var one: root.holes[nth] || null
             y: one ? Math.ceil(one.from) : 0; width: one ? Math.floor(root.lowWide) - 8 : 0; height: one ? Math.floor(one.to) - Math.ceil(one.from) : 0; intersection: Intersection.Subtract
         }
-        Region { id: holed; width: panel.width; height: panel.height; Hole { nth: 0 } Hole { nth: 1 } Hole { nth: 2 } Hole { nth: 3 } Hole { nth: 4 } Hole { nth: 5 } Hole { nth: 6 } Hole { nth: 7 } }
+        Region { id: holed; width: panel.width; height: panel.height; Hole { nth: 0 } Hole { nth: 1 } }
         Repeater { model: root.walls.length; delegate: Rectangle { required property int index; readonly property var one: root.walls[index] || {y: 0, h: 0}; y: one.y; width: panel.width; height: one.h; color: "#0b0b0e" } }
         Rectangle { visible: root.holes.length > 0; x: root.lowWide; width: Px.gap; height: parent.height; color: "#0b0b0e" }
         WlrLayershell.layer: WlrLayer.Top
@@ -1554,6 +1582,7 @@ ShellRoot {
                 acceptedButtons: Qt.AllButtons
                 onActiveChanged: {
                     if (!active) return Qt.callLater(() => { if (root.paged && root.page === "" && !root.editing) root.endEdit() })
+                    if (point.pressPosition.y > levels.y + levels.height) levels.kept = levels.near = false
                     const p = point.pressPosition, f = catcher.Window.activeFocusItem, q = f ? f.mapFromItem(catcher, p.x, p.y) : null
                     if (root.editing && q && !(q.x >= 0 && q.y >= 0 && q.x < f.width && q.y < f.height) && (f.loose || root.page === "" && !root.choosing)) { if (root.page === "") root.paged = true; root.editing = false; keepFocus.forceActiveFocus() }
                     if (root.page !== "" && p.y > drop.y + drop.height && p.y < body.y + bottom.y) root.page = ""
@@ -1568,29 +1597,52 @@ ShellRoot {
             width: parent.width - Px.gap
 
             // First line: the time, then what goes on. One surface, only what is under the pointer is a block.
+            // In a small bar the time has a line of its own, and the signs share the next one equally, like the actions.
             Item {
-            width: parent.width; height: foot.height
+            id: top
+            width: parent.width; height: foot.y + foot.height
             Rectangle { visible: root.expanded; anchors.fill: parent; color: "#1c1c21" }
+            FontMetrics { id: dateSize; font.pixelSize: 14 }
+            component Clock: MouseArea {
+                id: dateHit
+                implicitHeight: foot.tall; hoverEnabled: true
+                onClicked: root.show("clock")
+                Rectangle { anchors.fill: parent; color: root.page === "clock" ? "#2b2b33" : dateHit.containsMouse ? "#212127" : "#1c1c21" }
+                Text {
+                    anchors.fill: parent; leftPadding: root.expanded ? 12 : 0; horizontalAlignment: root.expanded ? Text.AlignLeft : Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight
+                    // The time stands out from the rest.
+                    text: root.expanded ? Logic.timed(Logic.shorter(root.clockText, dateHit.width - 14, t => dateSize.advanceWidth(t)), dateHit.containsMouse || root.page === "clock" ? "#d4d4da" : "#8b8b94") : Qt.formatDateTime(clock.date, "HH:mm"); textFormat: Text.StyledText
+                    color: "#ffffff"; font { pixelSize: root.expanded ? 14 : 10; features: ({tnum: 1}) }
+                }
+            }
+            Clock { visible: foot.tight; width: parent.width; height: Px.at(36) }
             Cells {
                 id: foot
-                width: parent.width
+                y: tight ? Px.at(36) + Px.gap : 0; width: parent.width
                 readonly property int cell: !root.expanded ? 28 : panel.width < 320 ? 30 : 38
                 readonly property int tall: root.expanded ? 36 : 28
                 down: !root.expanded
-                MouseArea {
-                    id: dateHit
-                    property real share: 1
-                    implicitHeight: foot.tall; hoverEnabled: true
-                    onClicked: root.show("clock")
-                    Rectangle { anchors.fill: parent; color: root.page === "clock" ? "#2b2b33" : dateHit.containsMouse ? "#212127" : "#1c1c21" }
-                    FontMetrics { id: dateSize; font.pixelSize: 14 }
-                    Text {
-                        anchors.fill: parent; leftPadding: root.expanded ? 12 : 0; horizontalAlignment: root.expanded ? Text.AlignLeft : Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight
-                        // The time stands out from the rest.
-                        text: root.expanded ? Logic.timed(Logic.shorter(root.clockText, dateHit.width - 14, t => dateSize.advanceWidth(t)), dateHit.containsMouse || root.page === "clock" ? "#d4d4da" : "#8b8b94") : Qt.formatDateTime(clock.date, "HH:mm"); textFormat: Text.StyledText
-                        color: "#ffffff"; font { pixelSize: root.expanded ? 14 : 10; features: ({tnum: 1}) }
-                    }
+                // Light and sound are lines on it when there is room for them beside all the rest, one button otherwise.
+                readonly property bool levels: root.expanded && root.personal && (root.brightness >= 0 || !!root.sink && !!root.sink.audio)
+                readonly property real dateWide: Math.ceil((dateSize.advanceWidth(root.clockText) + 28) / 8) * 8
+                readonly property real rest: root.tray.length * (cell + Px.gap) + (chargeHit.visible ? chargeHit.implicitWidth : 0) + cell * 3 + 20
+                readonly property bool wide: levels && width - rest - dateWide >= 250
+                readonly property bool tight: root.expanded && width - rest - dateWide < (levels ? cell : 0)
+                Clock { visible: !foot.tight; property real share: foot.wide ? 0 : 1; property real own: foot.wide ? foot.dateWide : 0 }
+                component Light: Gauge {
+                    visible: root.brightness >= 0; lit: root.flashed === "light"
+                    // Its sign is the night light.
+                    glyph: root.kelvin === 6500 ? "sun" : "moon"; onTapped: root.night(root.kelvin === 6500 ? 3000 : 6500); onOther: root.show("settings")
+                    value: Math.max(1, root.brightness); onPicked: v => root.setLight(v)
                 }
+                component Volume: Gauge {
+                    readonly property var audio: root.sink ? root.sink.audio : null
+                    visible: !!audio; lit: root.flashed === "sound"
+                    off: !!audio && audio.muted; glyph: off ? "volume-x" : value < 34 ? "volume" : value < 67 ? "volume-1" : "volume-2"
+                    onTapped: audio.muted = !audio.muted; onOther: root.show("sound")
+                    value: audio ? audio.volume * 100 : 0; onPicked: v => { audio.muted = false; audio.volume = v / 100 }
+                }
+                Loader { active: foot.wide; visible: active; property real share: 2; sourceComponent: Cells { Light {} Volume {} } }
                 // One block of their own: what comes later stays at this place.
                 Cells {
                     property real own: root.tray.length * foot.cell + (root.tray.length - 1) * Px.gap
@@ -1611,9 +1663,18 @@ ShellRoot {
                 // The menu: each sign opens its panel, right under light and sound, and a line marks the open one.
                 component Entry: Tool {
                     property string opens
+                    property real share: foot.tight ? 1 : 0
                     implicitWidth: Math.max(foot.cell, badge !== "" ? foot.cell + 12 : 0); implicitHeight: foot.tall
                     size: root.expanded ? 18 : 16; idle: "#a5a5ae"; on: root.page === opens; onClicked: root.show(opens)
                     Rectangle { visible: root.expanded && parent.on; width: parent.width; height: 2; anchors.bottom: parent.bottom; color: root.accent }
+                }
+                // Under the pointer it unfolds both over the line below; a click keeps them there. The wheel on it is the sound.
+                Tool {
+                    id: levelsKey
+                    visible: foot.levels && !foot.wide; property real share: foot.tight ? 1 : 0; implicitWidth: foot.cell; implicitHeight: foot.tall; idle: "#a5a5ae"; on: levels.visible
+                    glyph: root.sink && root.sink.audio && root.sink.audio.muted ? "volume-x" : "sliders-horizontal"
+                    onClicked: { levels.kept = !levels.kept; levels.near = levels.kept }
+                    onWheel: wheel => { root.nudgeSound(wheel.angleDelta.y > 0 ? 1 : -1); root.flash("sound") }
                 }
                 Entry {
                     id: chargeHit
@@ -1645,38 +1706,20 @@ ShellRoot {
             }
             }
             Item { width: 1; height: Px.gap }
-            // Second line: light and sound, always in sight.
-            Cells {
-                id: levels
-                visible: root.expanded && root.personal && (root.brightness >= 0 || !!soundGauge.audio)
-                width: parent.width; height: implicitHeight
-                Gauge {
-                    id: lightGauge
-                    visible: root.brightness >= 0
-                    // Its sign is the night light.
-                    glyph: root.kelvin === 6500 ? "sun" : "moon"; onTapped: root.night(root.kelvin === 6500 ? 3000 : 6500); onOther: root.show("settings")
-                    value: Math.max(1, root.brightness); onPicked: v => root.setLight(v)
-                }
-                Gauge {
-                    id: soundGauge
-                    readonly property var audio: root.sink ? root.sink.audio : null
-                    visible: !!audio
-                    off: !!audio && audio.muted; glyph: off ? "volume-x" : value < 34 ? "volume" : value < 67 ? "volume-1" : "volume-2"
-                    onTapped: audio.muted = !audio.muted; onOther: root.show("sound")
-                    value: audio ? audio.volume * 100 : 0; onPicked: v => { audio.muted = false; audio.volume = v / 100 }
-                }
-            }
-            Item { visible: levels.visible; width: 1; height: Px.gap }
             // Then what is done all the time: something new, this page, and where to go.
             Item {
             width: parent.width; height: !root.expanded ? cells.height : goField.y + goField.height
-            // The most used actions, under it: five equal cells that never move. Something new, then this page.
+            // (what is left under the actions while a long address is written)
+            Rectangle { visible: root.broad; anchors { fill: parent; leftMargin: cells.x } color: "#1c1c21" }
+            // The most used actions: five equal cells that never move. Something new, then this page. On the right of "Go to"
+            // in a wide bar, above it otherwise.
             Grid {
                 id: cells
                 readonly property int count: root.personal ? 5 : 4
                 function edge(i) { return Math.round(i * (Math.floor(head.width * Px.dpr) + Px.gap * Px.dpr) / count) / Px.dpr }
-                function cell(i) { return root.expanded ? cells.edge(i + 1) - cells.edge(i) - Px.gap : head.width }
+                function cell(i) { return root.broad ? 42 : root.expanded ? cells.edge(i + 1) - cells.edge(i) - Px.gap : head.width }
                 columns: root.expanded ? count : 1; spacing: Px.gap
+                x: root.broad ? parent.width - width : 0
                 Tool { visible: root.personal; width: cells.cell(0); height: Px.at(36); size: 18; glyph: "terminal"; onClicked: root.terminal([]) }
                 Tool { width: cells.cell(cells.count - 4); height: Px.at(36); size: 20; glyph: "plus"; onClicked: { if (!root.expanded) { root.expanded = true; root.foldBack = true } root.newPage() } }
                 Tool { width: cells.cell(cells.count - 3); height: Px.at(36); size: 18; glyph: root.loading ? "x" : "rotate-cw"; enabled: !!root.activeTab; onClicked: root.loading ? root.stopLoading() : root.reload() }
@@ -1689,7 +1732,7 @@ ShellRoot {
             Item {
                 id: goField
                 visible: root.expanded
-                y: cells.height + Px.gap; width: parent.width; height: root.naming ? nameField.height : address.height
+                y: root.broad ? 0 : cells.height + Px.gap; width: root.broad ? cells.x - Px.gap : parent.width; height: root.naming ? nameField.height : address.height
                 Field {
                     id: nameField
                     visible: !!root.naming; width: parent.width - (leaver.visible ? leaver.width : 0); height: Px.at(36)
@@ -1854,7 +1897,7 @@ ShellRoot {
                         y: row.tall + row.optionsTall; width: parent.width
                         active: !!row.parts
                         sourceComponent: Deck {
-                            buttons: !!row.parts && row.parts.buttons; strip: !!row.parts && row.parts.strip
+                            flat: root.broad; buttons: !!row.parts && row.parts.buttons; strip: !!row.parts && row.parts.strip
                             ink: hover.hovered && !root.drag || row.modelData.active ? "#b4b4bc" : "#6b6b75"; tab: row.modelData.kind === "tab"; muted: !!row.modelData.muted; sound: row.modelData.sound || null
                             player: row.sounding ? row.sounding.player : null; nodes: row.sounding ? row.sounding.nodes : []
                             onTold: what => root.setSound(row.modelData.id, what)
@@ -2008,7 +2051,7 @@ ShellRoot {
             // Where a row is dropped to be shown in the bar.
             Rectangle {
                 visible: !!root.drag && !root.drag.low; height: root.expanded ? Px.at(48) : 32; color: root.overLow ? "#3a3a42" : "#1c1c21"
-                Text { visible: root.expanded; anchors.centerIn: parent; text: "Show in the bar"; color: root.overLow ? "#ffffff" : "#a5a5ae"; font.pixelSize: 13 }
+                Text { visible: root.expanded; anchors.centerIn: parent; width: Math.min(implicitWidth, parent.width - 16); elide: Text.ElideRight; textFormat: Text.PlainText; text: root.overWhom ? "In place of " + root.overWhom.title : "Show in the bar"; color: root.overLow ? "#ffffff" : "#a5a5ae"; font.pixelSize: 13 }
             }
             // The pages shown in the bar, each under its row.
             ListView {
@@ -2022,12 +2065,30 @@ ShellRoot {
             }
         }
         // Edge of the bar: drag to resize, normal size at 240, all the way left to fold it.
-        // The panel, right under light and sound: over the actions and the tabs, which stay where they are. It is as high as it
+        // Light and sound of a narrow bar, over the line of the actions, which does not move.
+        Cells {
+            id: levels
+            // Opened by a click, or by the pointer that rests on the button and then on them.
+            property bool kept: false
+            property bool near: false
+            readonly property bool wanted: levelsKey.containsMouse || onLevels.hovered || levelsPress.active
+            visible: foot.levels && !foot.wide && (near || kept || root.flashed !== ""); z: 4
+            y: top.height + Px.gap; width: head.width; height: implicitHeight; down: width < 260
+            onWantedChanged: rest_.restart()
+            onVisibleChanged: if (!visible) kept = near = false
+            Timer { id: rest_; interval: levels.wanted ? 120 : 350; onTriggered: levels.near = levels.wanted }
+            Rectangle { z: -1; anchors.fill: parent; color: "#0b0b0e"; MouseArea { anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.AllButtons; onWheel: {} } }
+            HoverHandler { id: onLevels }
+            PointHandler { id: levelsPress }
+            Light {}
+            Volume {}
+        }
+        // The panel, right under the first line: over the actions and the tabs, which stay where they are. It is as high as it
         // needs. What it leaves in sight of the list is dimmed, and a click there leaves it.
         Item {
             id: drop
             visible: root.expanded && root.page !== ""; z: 3
-            y: (levels.visible ? levels.y + levels.height : foot.height) + Px.gap; width: parent.width - Px.gap; height: sheet.height + Px.gap
+            y: top.height + Px.gap; width: parent.width - Px.gap; height: sheet.height + Px.gap
             Rectangle { y: parent.height; width: parent.width; height: Math.max(0, body.y + bottom.y - parent.y - parent.height); color: "#a00b0b0e" }
             Rectangle { anchors.fill: parent; color: "#0b0b0e" }
             MouseArea { anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.AllButtons; onWheel: {} }
@@ -2418,7 +2479,7 @@ ShellRoot {
     // ---- What can be done with a tab: unfolds under it -----------------------------------
     // Opened by its button or a right click, left as soon as something is chosen or the pointer is elsewhere for a while.
     property string options: ""
-    onOptionsChanged: Qt.callLater(() => { const n = listed.findIndex(i => i.key === options); if (n >= 0) list.positionViewAtIndex(n, ListView.Contain) })
+    onOptionsChanged: if (options) inSight.restart()
     function placeOf(i) { return i.low ? "bar" : i.hover ? "float" : i.view !== null ? "beside" : "alone" }
     function otherSpaces(i) { return spaces.filter(s => s.id !== homeOf[i.key]) }
     function optionsTall(i) { return options === i.key ? Px.at(58) + (Px.at(28) + Px.gap) * (otherSpaces(i).length ? 2 : 1) : 0 }
