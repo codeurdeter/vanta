@@ -6,7 +6,11 @@ Independent browser workspace for Chrome. Uses existing Chrome, native windows a
 
 Install Chrome and Python 3; on Linux also Hyprland >=0.57 and Quickshell. Load `extension/` unpacked at chrome://extensions (Developer mode), copy its ID, then run `./linux/start.sh ID` or `powershell.exe -STA -File .\windows\start.ps1 -ExtensionId ID`. The optional Linux rule in linux/hyprland-vanta.lua requests client-only fullscreen. Review and include it in your own config. Windows native Chrome UI remains visible; the opt-in test-fake-fullscreen.ps1 experiment is not a production feature.
 
-Pins, local page groups, split/merge, mute, discard and undo are provided by the shared core and extension. Linux uses event-driven browser state and debounced compositor events with a periodic recovery check. Windows is experimental. No Chrome binary, account credentials or private keys are bundled. Do not claim performance or GUI compatibility before real-device tests. Native Messaging and signed packages are future work; the current local bridge uses a session token and extension identity.
+Pins, local page groups, split/merge, mute, discard and undo are provided by the shared core and extension. Linux uses event-driven browser state and debounced compositor events with a periodic recovery check. The sidebar uses a recycled `ListView` for long tab lists, asynchronous favicons and a debounced event stream. Windows is experimental. No Chrome binary, account credentials or private keys are bundled. Do not claim performance or GUI compatibility before real-device tests. Native Messaging and signed packages are future work; the current local bridge uses a session token and extension identity.
+
+## Current limitations
+
+Vanta is a developer preview, not a finished browser or a production-ready cross-platform release. The Linux UI has not yet been validated on physical hardware; Windows uses a WPF prototype and the fullscreen experiment is opt-in. The current bridge is loopback HTTP with per-session UI token and extension-origin checks; Native Messaging is the planned production transport. Chrome must be installed separately. No installer, signed release or Chrome Web Store listing exists yet.
 
 ## Tests
 

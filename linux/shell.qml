@@ -63,8 +63,8 @@ ShellRoot {
                 online = s.online
                 revision = s.revision
                 if (s.settings) {
-                    if (JSON.stringify(pins) !== JSON.stringify(s.settings.pins || [])) if (JSON.stringify(pins) !== JSON.stringify(s.settings.pins || [])) pins = s.settings.pins || []
-                    if (JSON.stringify(workspaces) !== JSON.stringify(s.settings.workspaces || [])) if (JSON.stringify(workspaces) !== JSON.stringify(s.settings.workspaces || [])) workspaces = s.settings.workspaces || []
+                    if (JSON.stringify(pins) !== JSON.stringify(s.settings.pins || [])) pins = s.settings.pins || []
+                    if (JSON.stringify(workspaces) !== JSON.stringify(s.settings.workspaces || [])) workspaces = s.settings.workspaces || []
                     barWidth = s.settings.width || 240
                     if (!settingsLoaded) { expanded = !s.settings.compact; settingsLoaded = true }
                 }
@@ -127,7 +127,7 @@ ShellRoot {
         stdout: StdioCollector { onStreamFinished: { try { root.status = JSON.parse(text) } catch(e) {} } }
     }
     Process { id: recorder; command: ["vanta-record"] }
-    Timer { id: eventRequest; interval: root.online ? 20 : 1000; repeat: false; running: true; onTriggered: root.refreshTabs() }
+    Timer { id: eventRequest; interval: root.online ? 50 : 1000; repeat: false; running: true; onTriggered: root.refreshTabs() }
     Socket {
         id: wmEvents
         path: Quickshell.env("XDG_RUNTIME_DIR") + "/hypr/" + Quickshell.env("HYPRLAND_INSTANCE_SIGNATURE") + "/.socket2.sock"
@@ -231,41 +231,61 @@ ShellRoot {
                     }
                 }
             }
-            ScrollView {
+            Text { visible: !root.online; Layout.fillWidth: true; text: root.expanded ? "Bridge hors ligne" : "⚠"; color: "#fbbf24"; font.pixelSize: 11 }
+            ListView {
                 id: tabScroll
-                Layout.fillHeight: true; Layout.fillWidth: true
-                contentWidth: availableWidth
+                Layout.fillHeight: true
+                Layout.fillWidth: true
                 clip: true
-                ColumnLayout {
-                    width: tabScroll.availableWidth
-                    spacing: 3
-                    Text { visible: !root.online; Layout.fillWidth: true; text: root.expanded ? "Bridge hors ligne" : "⚠"; color: "#fbbf24"; font.pixelSize: 11 }
-                    Repeater {
-                        model: root.tabs.filter(t => !root.pins.some(p => root.matches(t,p)))
-                        delegate: RowLayout {
-                            required property var modelData
-                            Layout.fillWidth: true; spacing: 2
-                            Image { source: root.favicon(modelData); visible: source.toString() !== ""; Layout.preferredWidth: 16; Layout.preferredHeight: 16; fillMode: Image.PreserveAspectFit }
-                            Chip {
-                                Layout.fillWidth: true; Layout.minimumWidth: 0
-                                text: (modelData.paneActive ? "▪ " : "") + (root.expanded ? (modelData.title || "Nouvel onglet") : (modelData.title || "?").slice(0,2)) + (modelData.muted ? " ♩" : modelData.audible ? " ♪" : "")
-                                tip: modelData.title || modelData.url || ""; selected: !!modelData.active
-                                opacity: modelData.discarded ? 0.55 : 1
-                                onClicked: root.send("activate_tab", {id:modelData.id})
-                                TapHandler { acceptedButtons: Qt.MiddleButton; onTapped: root.send("close_tab", {id:modelData.id}) }
-                                TapHandler { acceptedButtons: Qt.RightButton; onTapped: { root.menuTab = modelData; tabMenu.popup() } }
+                spacing: 3
+                reuseItems: true
+                cacheBuffer: 360
+                model: root.tabs.filter(t => !root.pins.some(p => root.matches(t,p))).map(t => ({kind:"tab",value:t})).concat(root.windows.filter(w => !root.isChrome(w)).map(w => ({kind:"window",value:w})))
+                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                delegate: RowLayout {
+                    required property var modelData
+                    Layout.fillWidth: true
+                    spacing: 2
+                    Image {
+                        visible: modelData.kind === "tab"
+                        source: modelData.kind === "tab" ? root.favicon(modelData.value) : ""
+                        Layout.preferredWidth: 16
+                        Layout.preferredHeight: 16
+                        fillMode: Image.PreserveAspectFit
+                        asynchronous: true
+                        sourceSize.width: 24
+                        sourceSize.height: 24
+                    }
+                    Chip {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        text: modelData.kind === "tab"
+                            ? (modelData.value.paneActive ? "▪ " : "") + (root.expanded ? (modelData.value.title || "Nouvel onglet") : (modelData.value.title || "?").slice(0,2)) + (modelData.value.muted ? " ♩" : modelData.value.audible ? " ♪" : "")
+                            : (root.expanded ? (modelData.value.title || modelData.value.class || "?") : (modelData.value.title || modelData.value.class || "?").slice(0,2))
+                        tip: modelData.kind === "tab" ? (modelData.value.title || "") + "\n" + (modelData.value.url || "") : (modelData.value.title || "")
+                        selected: modelData.kind === "tab" && !!modelData.value.active
+                        opacity: modelData.kind === "tab" && modelData.value.discarded ? 0.55 : 1
+                        onClicked: {
+                            if (modelData.kind === "tab") root.send("activate_tab",{id:modelData.value.id})
+                            else root.windowAction("focus",modelData.value.address)
+                        }
+                        TapHandler {
+                            acceptedButtons: Qt.MiddleButton
+                            onTapped: {
+                                if (modelData.kind === "tab") root.send("close_tab",{id:modelData.value.id})
+                                else root.windowAction("close",modelData.value.address)
                             }
                         }
-                    }
-                    Rectangle { Layout.fillWidth: true; height: 1; color: "#27272f" }
-                    Repeater {
-                        model: root.windows.filter(w => !root.isChrome(w))
-                        delegate: RowLayout {
-                            required property var modelData
-                            Layout.fillWidth: true; spacing: 2
-                            Chip { Layout.fillWidth: true; Layout.minimumWidth: 0; text: root.expanded ? (modelData.title || modelData.class || "?") : (modelData.title || modelData.class || "?").slice(0,2); tip: modelData.title || ""; onClicked: root.windowAction("focus", modelData.address) }
-                            Chip { visible: root.expanded; Layout.preferredWidth: 26; text: "×"; onClicked: root.windowAction("close", modelData.address) }
+                        TapHandler {
+                            acceptedButtons: Qt.RightButton
+                            onTapped: if (modelData.kind === "tab") { root.menuTab = modelData.value; tabMenu.popup() }
                         }
+                    }
+                    Chip {
+                        visible: modelData.kind === "window" && root.expanded
+                        Layout.preferredWidth: 26
+                        text: "×"
+                        onClicked: root.windowAction("close",modelData.value.address)
                     }
                 }
             }
