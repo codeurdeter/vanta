@@ -206,7 +206,8 @@ function buildItems(tabs, clients, map, order) {
 
 // The four places a page can have, drawn: the parts of the screen as "x,y,w,h" from 0 to 1, its own one with a star.
 // The bar is one of these parts, always at the top left: a page can go under it as well as beside another one.
-var shapes = {alone: "0,0,.28,1 .28,0,.72,1*", beside: "0,0,.28,1 .28,0,.36,1 .64,0,.36,1*", float: "0,0,.28,1 .28,0,.72,1 .44,.22,.4,.56*", bar: "0,0,.28,.5 .28,0,.72,1 0,.5,.28,.5*", upper: "0,0,.28,.3 .28,0,.72,1 0,.3,.28,.35* 0,.65,.28,.35", lower: "0,0,.28,.3 .28,0,.72,1 0,.3,.28,.35 0,.65,.28,.35*"}
+// The places a page can have, as in the small maps of the list. The bar is only drawn where it matters.
+var shapes = {alone: "0,0,1,1*", beside: "0,0,.5,1 .5,0,.5,1*", left: "0,0,.5,1* .5,0,.5,1", below: "0,0,1,.5 0,.5,1,.5*", above: "0,0,1,.5* 0,.5,1,.5", float: "0,0,1,1 .22,.24,.56,.52*", bar: "0,0,.28,.5 .28,0,.72,1 0,.5,.28,.5*", upper: "0,0,.28,.3 .28,0,.72,1 0,.3,.28,.35* 0,.65,.28,.35", lower: "0,0,.28,.3 .28,0,.72,1 0,.3,.28,.35 0,.65,.28,.35*"}
 // Where a row is on the screen, drawn the same way, for a page shown together with others, one that floats and the one
 // at the bottom of the bar. Nothing for the rest.
 // low: the pages shown in the bar, from top to bottom.
@@ -230,11 +231,24 @@ function drawn(text, w, h, gap) {
     })
 }
 
+// Up to three pages together may also be one above the other: the first one has the whole width, the others are under it.
+function stacked(clients, view) {
+    const p = clients.filter(c => c.workspace.id === view && !c.floating && c.mapped !== false && c.size).sort((a, b) => a.at[1] - b.at[1] || a.at[0] - b.at[0])
+    if (p.length < 2 || p.some(c => c.fullscreen > 0)) return false
+    const x = Math.min.apply(null, p.map(c => c.at[0])), end = Math.max.apply(null, p.map(c => c.at[0] + c.size[0]))
+    return p[0].size[0] >= end - x - 2 && p.slice(1).every(c => c.at[1] >= p[0].at[1] + p[0].size[1] - 2)
+}
+
 // Pages shown together: the left column and the others. Up to three pages, one on the left; from four on, two columns.
+// One above the other: the one above, and the others. turn: they are too many for that.
 function columns(clients) {
     const now = focusedClient(clients)
     if (!now) return {view: null, left: [], right: [], change: 0}
     const panes = clients.filter(c => c.workspace.id === now.workspace.id && !c.floating && c.mapped !== false).sort((a, b) => a.at[0] - b.at[0] || a.at[1] - b.at[1])
+    if (stacked(clients, now.workspace.id)) {
+        panes.sort((a, b) => a.at[1] - b.at[1] || a.at[0] - b.at[0])
+        return {view: now.workspace.id, left: panes.slice(0, 1), right: panes.slice(1), change: panes.length > 3 ? 1 : 0, stacked: true, turn: panes.length > 3}
+    }
     const left = panes.filter(c => c.at[0] <= panes[0].at[0] + 2), right = panes.slice(left.length)
     return {view: now.workspace.id, left: left, right: right, change: panes.length < 2 ? 0 : Math.max(1, Math.floor(panes.length / 2)) - left.length}
 }
@@ -248,6 +262,18 @@ function exchanges(clients, wanted) {
     return swaps
 }
 
+// The page on the left (by < 0) or on the right of this one; above or under it when nothing is on that side.
+function sideways(clients, address, by) {
+    const now = clients.find(c => c.address === address)
+    if (!now) return null
+    const panes = clients.filter(c => c !== now && c.workspace.id === now.workspace.id && !c.floating && c.mapped !== false)
+    const next = k => {
+        const o = 1 - k, shared = c => Math.min(c.at[o] + c.size[o], now.at[o] + now.size[o]) - Math.max(c.at[o], now.at[o])
+        return panes.filter(c => shared(c) > 2 && (by < 0 ? c.at[k] + c.size[k] <= now.at[k] + 2 : c.at[k] >= now.at[k] + now.size[k] - 2)).sort((a, b) => shared(b) - shared(a))[0] || null
+    }
+    return next(0) || (stacked(clients, now.workspace.id) ? next(1) : null)
+}
+
 // A video that plays out of sight, alone in its window: Chrome believes it is seen and goes on drawing it. Behind the
 // page of another window it only keeps its sound. {id, windowId}: which one, and behind whom; null when there is none.
 function tuckable(items, tabs) {
@@ -257,12 +283,17 @@ function tuckable(items, tabs) {
     return other ? {id: page.id, windowId: other.windowId} : null
 }
 
-// Lines between panes shown together: one between the two columns, one between the panes of a column.
+// Lines between panes shown together: one between the two columns (or under the page above), one between the panes of a column.
 function dividers(clients) {
     const now = focusedClient(clients)
     if (!now || clients.some(c => c.workspace.id === now.workspace.id && c.fullscreen > 0)) return []
     const c = columns(clients)
     if (!c.right.length) return []
+    if (c.stacked) {
+        const top = c.left[0], under = c.right, at = top.at[1] + top.size[1], x = top.at[0], last = under[under.length - 1]
+        return [{key: "main", vertical: false, at: at, from: top.at[1], size: last.at[1] + last.size[1] - top.at[1], start: x, length: top.size[0]}]
+            .concat(under.slice(0, -1).map(p => ({key: p.address, vertical: true, at: p.at[0] + p.size[0], from: x, size: top.size[0], start: p.at[1], length: p.size[1], address: p.address})))
+    }
     const main = c.left[0], edge = main.at[0] + main.size[0], end = list => { const last = list[list.length - 1]; return last.at[1] + last.size[1] }
     if (c.right.some(p => p.at[0] < edge - 2)) return []
     const lines = [{key: "main", vertical: true, at: edge, from: main.at[0], size: Math.max.apply(null, c.right.map(p => p.at[0] + p.size[0])) - main.at[0], start: main.at[1], length: end(c.left) - main.at[1]}]
@@ -498,6 +529,13 @@ function snapshot(items, homes, clients) {
         // Together with others: the first one also remembers how the width is shared.
         r.view = i.view
         const panes = clients.filter(c => c.workspace.id === i.view && !c.floating).sort((a, b) => a.at[0] - b.at[0])
+        if (stacked(clients, i.view)) {
+            panes.sort((a, b) => a.at[1] - b.at[1])
+            const last = panes[panes.length - 1]
+            r.stack = true
+            if (i.block === "first") r.ratio = Math.round(panes[0].size[1] / (last.at[1] + last.size[1] - panes[0].at[1]) * 10000) / 10000
+            return r
+        }
         const width = panes.length < 2 ? 0 : Math.max.apply(null, panes.map(c => c.at[0] + c.size[0])) - panes[0].at[0]
         if (width > 0 && i.block === "first") r.ratio = Math.round(panes[0].size[0] / width * 10000) / 10000
         return r
@@ -507,10 +545,10 @@ function snapshot(items, homes, clients) {
 // Views to build again: pairs to put together, left to right.
 function joins(placed) {
     const views = {}, pairs = []
-    for (const key of Object.keys(placed)) if (placed[key].view !== undefined) (views[placed[key].view] = views[placed[key].view] || []).push({key: key, n: placed[key].n, ratio: placed[key].ratio})
+    for (const key of Object.keys(placed)) if (placed[key].view !== undefined) (views[placed[key].view] = views[placed[key].view] || []).push({key: key, n: placed[key].n, ratio: placed[key].ratio, stack: placed[key].stack})
     for (const v of Object.keys(views)) {
         const list = views[v].sort((a, b) => a.n - b.n)
-        for (let i = 1; i < list.length; i++) pairs.push({left: list[i - 1].key, right: list[i].key, ratio: i === list.length - 1 ? list[0].ratio : undefined})
+        for (let i = 1; i < list.length; i++) pairs.push({left: list[i - 1].key, right: list[i].key, ratio: i === list.length - 1 ? list[0].ratio : undefined, stack: list[0].stack})
     }
     return pairs
 }

@@ -353,3 +353,24 @@ test('two tabs on each line, read from left to right, the same rule for the list
   assert.deepEqual(u(l,abc,true,300,5),{index:1,part:.25}); assert.equal(u(l,abc,true,10,90),null); assert.equal(u(l,abc,true,-40,40).index,2);
   assert.deepEqual(u(e,abc,true,10,60),{index:1,part:1}); assert.equal(u(p,[i('a'),i('b')],true,10,300).index,1);
 });
+
+test('pages one above the other are known from their places, up to three', () => {
+  const w=(address,x,y,width,height,n)=>({...foot(address,5,n,x),at:[x,y],size:[width,height]}), a=w('0xa',240,0,1680,540,0), b=w('0xb',240,540,1680,540,1);
+  assert.equal(L.stacked([a,b],5),true); assert.equal(L.stacked([a],5),false); assert.equal(L.stacked([{...a,fullscreen:1},b],5),false);
+  assert.equal(L.stacked([w('0xa',240,0,840,1080,0),w('0xb',1080,0,840,1080,1)],5),false);
+  assert.deepEqual(plain(L.dividers([a,b])),[{key:'main',vertical:false,at:540,from:0,size:1080,start:240,length:1680}]);
+  const three=[a,w('0xb',240,540,840,540,1),w('0xc',1080,540,840,540,2)], c=plain(L.columns(three)); assert.deepEqual([c.left.length,c.right.length,c.change,c.stacked,c.turn],[1,2,0,true,false]);
+  assert.deepEqual(plain(L.dividers(three)).map(l=>[l.key,l.vertical,l.at]),[['main',false,540],['0xb',true,1080]]);
+  assert.equal(L.columns(three.concat([w('0xd',1500,540,420,540,3)])).turn,true);
+  assert.deepEqual(plain(L.exchanges([a,b],['0xb','0xa'])),[['0xa','0xb']]);
+  const rows=plain(L.snapshot(L.buildItems([],[{...a,size:[1680,810]},w('0xb',240,810,1680,270,1)],{},[]),{},[{...a,size:[1680,810]},w('0xb',240,810,1680,270,1)]));
+  assert.deepEqual(rows.map(r=>[r.stack,r.ratio]),[[true,.75],[true,undefined]]); assert.deepEqual(plain(L.joins({a:rows[0],b:rows[1]})),[{left:'a',right:'b',ratio:.75,stack:true}]);
+});
+
+test('the page beside this one, or above and under it', () => {
+  const w=(address,x,y,width,height)=>({...foot(address,5,0,x),at:[x,y],size:[width,height]}), n=(l,a,by)=>(L.sideways(l,a,by)||{}).address;
+  const side=[w('0xa',240,0,840,1080),w('0xb',1080,0,840,400),w('0xc',1080,400,840,680)];
+  assert.deepEqual([n(side,'0xb',-1),n(side,'0xc',-1),n(side,'0xa',1),n(side,'0xa',-1),n(side,'0xc',1)],['0xa','0xa','0xc',undefined,undefined]);
+  const pile=[w('0xa',240,0,1680,540),w('0xb',240,540,840,540),w('0xc',1080,540,840,540)];
+  assert.deepEqual([n(pile,'0xb',-1),n(pile,'0xc',-1),n(pile,'0xa',1),n(pile,'0xb',1)],['0xa','0xb','0xb','0xc']);
+});
