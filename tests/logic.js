@@ -389,8 +389,13 @@ test('a page takes the side that was drawn', () => {
   assert.deepEqual(give(one,'0xx','left'),{way:'left',swaps:[['0xa','0xx']],list:['0xx','0xa']}); assert.deepEqual(give(one,'0xx','right'),{way:'left',swaps:[],list:['0xa','0xx']});
   assert.deepEqual(give(one,'0xx','up').way,'up'); assert.deepEqual(give(one,'0xx','down'),{way:'up',swaps:[],list:['0xa','0xx']});
   // Two pages one above the other keep their order whatever the side of the third one; the list is in the order of the screen.
-  const pile=[w('0xa',240,0,1680,540,0),w('0xb',240,540,1680,540,1)], after=(l,a,s)=>{const g=give(l,a,s),n=l.map(c=>c.address).concat(a);for(const [x,y] of g.swaps){const i=n.indexOf(x),j=n.indexOf(y);[n[i],n[j]]=[n[j],n[i]]}return [g.way,n.join(),g.list.join()]};
+  const pile=[w('0xa',240,0,1680,540,0),w('0xb',240,540,1680,540,1)], after=(l,a,s)=>{const g=give(l,a,s),n=l.map(c=>c.address).concat(a);if(g.masters)n.splice(1,0,n.pop());for(const [x,y] of g.swaps){const i=n.indexOf(x),j=n.indexOf(y);[n[i],n[j]]=[n[j],n[i]]}return [g.way,n.join(),g.list.join()]};
   assert.deepEqual(['left','right','up','down'].map(s=>after(pile,'0xx',s)),[['left','0xx,0xa,0xb','0xx,0xa,0xb'],['right','0xx,0xa,0xb','0xa,0xx,0xb'],['up','0xx,0xa,0xb','0xx,0xa,0xb'],['down','0xx,0xa,0xb','0xa,0xb,0xx']]);
+  // The fourth one: two by two at once. The compositor fills the first column, then the second; the list reads line by line.
+  const three=[w('0xa',240,0,840,1080,0),w('0xb',1080,0,840,540,1),w('0xc',1080,540,840,540,2)], four=[w('0xa',240,0,840,540,0),w('0xb',240,540,840,540,1),w('0xc',1080,0,840,540,2),w('0xx',1080,540,840,540,3)];
+  assert.deepEqual([after(three,'0xx','left'),give(three,'0xx','left').masters],[['left','0xx,0xb,0xa,0xc','0xx,0xa,0xb,0xc'],1]);
+  assert.deepEqual([after(three,'0xx','right'),give(three,'0xx','right').masters],[['left','0xa,0xb,0xx,0xc','0xa,0xx,0xb,0xc'],1]);
+  assert.equal(give(four,'0xx','left').masters,0); assert.equal(give(four,'0xx','left').list.join(),'0xx,0xa,0xc,0xb');
   assert.deepEqual(plain(L.gathered(['p','a','b','q','x'],['x','a','b'],'x')),['p','x','a','b','q']); assert.deepEqual(plain(L.gathered(['x','p','a'],['a','x'],'x')),['p','a','x']);
   // What is drawn is what happens: as many parts, one of them its own, the bar first.
   assert.equal(L.sided('left',2),'0,0,.2,1= 0.2,0,0.4,1* 0.6,0,0.4,1'); assert.equal(L.sided('right',3),'0,0,.2,1= 0.6,0,0.4,1* 0.2,0,0.4,0.5 0.2,0.5,0.4,0.5');

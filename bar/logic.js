@@ -319,14 +319,20 @@ function columnsIn(clients, view, turned) {
 }
 // What gives a side of the view to a page, there already or on its way. way: side the compositor gives to its first page;
 // swaps: exchanges that bring each page where it belongs; list: all of them in the order of the list, which is the one of the screen.
+// Four pages are two by two: masters says how many more, or fewer, the first column takes, all in one go.
 function giveSide(clients, view, address, side, turned) {
     const c = columnsIn(clients, view, turned), all = (c.flip ? c.right.concat(c.left) : c.left.concat(c.right)).map(w => w.address), rest = panesOf(clients, view).map(w => w.address).filter(a => a !== address)
     const first = side === "left" || side === "up", list = rest.slice(), swaps = []
     list.splice(first ? 0 : side === "right" ? 1 : rest.length, 0, address)
-    if (list.length > 3) return {way: "left", swaps: [], list: list}
     // Two pages: always told from the first one, so that the share of the screen means the same thing.
-    const pair = list.length < 3, want = pair ? list : [address].concat(rest), have = all.includes(address) ? all : all.concat([address])
+    // Four: the compositor goes down the first column, then down the second one; the list goes from left to right, then down.
+    const pair = list.length < 3, grid = list.length > 3, half = Math.floor(list.length / 2), have = all.includes(address) ? all : all.concat([address])
+    const filled = c.flip ? 1 : c.left.length, masters = grid ? half - filled : 0
+    // A column that grows takes the page in focus, which is this one, or the next one when it was already there.
+    if (masters > 0) { const i = have.indexOf(address); have.splice(filled, 0, have.splice(i < filled ? filled : i, 1)[0]) }
+    const want = pair ? list : !grid ? [address].concat(rest) : list.length > 4 ? have : [list[0], list[2], list[1], list[3]]
     want.forEach((a, i) => { if (have[i] === a) return; swaps.push([have[i], a]); have[have.indexOf(a)] = have[i]; have[i] = a })
+    if (grid) return {way: "left", masters: masters, swaps: swaps, list: list}
     return {way: !pair ? side : side === "left" || side === "right" ? "left" : "up", swaps: swaps, list: list}
 }
 

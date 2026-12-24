@@ -450,6 +450,10 @@ ShellRoot {
         if (starting || closing || !rows.length) return
         waiting = rows; wanted = ""; placed = {}; starting = true; startEnd.stop()
     }
+    // Chrome opens all its pages in one go: when none has come for a while, the missing ones will not come by themselves.
+    readonly property int tabCount: tabs.length
+    onTabCountChanged: if (starting && online && tabCount) calm.restart()
+    Timer { id: calm; interval: 5000; onTriggered: if (root.starting && root.online && startEnd.running) { startEnd.interval = 50; startEnd.restart() } }
     Timer {
         id: startEnd
         onTriggered: {
@@ -474,6 +478,8 @@ ShellRoot {
             while (root.pairs.length) {
                 if (root.pairs[0].holder) {
                     const h = root.pairs[0], page = root.all.find(i => i.key === h.holder)
+                    // (the last page has just moved in: the list may not know it yet)
+                    if (page && page.view === null && (h.tries = (h.tries || 0) + 1) < 8) return restart()
                     root.pairs = root.pairs.slice(1)
                     if (page && page.view !== null) { root.settle(page, h.side, h.ratio); return restart() }
                     continue
@@ -574,18 +580,24 @@ ShellRoot {
     property var turned: ({})
     function setTurned(view, on) { if (!!turned[view] !== on) turned = Object.assign({}, turned, {[view]: on}) }
     function layoutCall(side) { return 'hl.dsp.layout("orientation' + ({up: "top", down: "bottom"}[side] || side) + '")' }
+    function masterCalls(n) { return Array(Math.abs(n)).fill('hl.dsp.layout("' + (n > 0 ? "addmaster" : "removemaster") + '")') }
     function swapCall(s) { return 'hl.dsp.window.swap({window="address:' + s[0] + '",target="address:' + s[1] + '"})' }
     function shareCall(ratio) { return 'hl.dsp.layout("mfact exact ' + ratio.toFixed(4) + '")' }
+    // Four pages at most are shown together, two by two: is there no room in this view for one more?
+    function full(view, item) { return view !== null && all.filter(o => o.view === view && !o.hover && !o.low && (!item || o.key !== item.key)).length > 3 }
     function groupOf(i) { return i.view === null ? [i] : all.filter(o => o.view === i.view && !o.hover && !o.low) }
     // What gives a side to a page in this view, there already or just moved in: the calls, and the list in the same order.
     // ratio: share of the part on the left, or above.
     property real settling: 0
+    // While a side is being given the grid is left alone; it is checked again just after, even if nothing has moved since.
+    property bool fitLate: false
+    function calmYet() { fitLate = Date.now() - settling < 200; return !fitLate }
     function sideCalls(view, item, address, side, ratio) {
         const s = Logic.giveSide(windows, view, address, side, turned), group = all.filter(i => i.view === view || i.key === item.key), keyOf = a => a === address ? item.key : (group.find(i => i.address === a) || all.find(i => i.address === a) || {}).key
         const keys = s.list.map(keyOf).filter(k => k), away = s.way === "right" || s.way === "down"
         order = Logic.gathered(order, keys, item.key)
         setTurned(view, away); settling = Date.now()
-        return [layoutCall(s.way)].concat(s.swaps.map(swapCall), s.list.length > 3 || ratio === undefined ? [] : [shareCall(away ? 1 - ratio : ratio)])
+        return [layoutCall(s.way)].concat(masterCalls(s.masters || 0), s.swaps.map(swapCall), s.list.length > 3 || ratio === undefined ? [] : [shareCall(away ? 1 - ratio : ratio)])
     }
     // A page of a group takes this side of the screen; the others share the rest.
     function settle(item, side, ratio) {
@@ -595,13 +607,13 @@ ShellRoot {
     }
     // The same for a page that is not on the screen yet: it joins `target`.
     function settleBeside(target, item, side) {
-        if (!target || !item || target.key === item.key || detaching) return
+        if (!target || !item || target.key === item.key || detaching || full(target.view, item)) return
         ownWindow(target, a => ownWindow(item, b => {
             const w = windows.find(c => c.address === a)
             if (!w || a === b) return
             const view = w.workspace.id, calls = sideCalls(view, item, b, side, .5)
             place(b, view)
-            dispatch([moveCall(b, view, true)].concat(calls)); refresh(); settled.restart()
+            dispatch([moveCall(b, view, true), focusCall(b)].concat(calls)); refresh(); settled.restart()
         }))
     }
     // Exchanges the current page with the one beside it: the list first, the screen follows.
@@ -622,7 +634,7 @@ ShellRoot {
     // Show `item` with `target`, after it: on the right, or under it when `side` is "up". A group keeps its way.
     // The rest of their Chrome windows stays where it was.
     function join(target, item, side) {
-        if (!target || !item || target.key === item.key || detaching) return
+        if (!target || !item || target.key === item.key || detaching || full(target.view, item)) return
         ownWindow(target, a => ownWindow(item, b => {
             const w = windows.find(c => c.address === a)
             if (!w || a === b) return
@@ -660,12 +672,12 @@ ShellRoot {
     }
     // The page seen before this one. With everything in one Chrome window, the next page of the list.
     function mate(now) {
-        const last = windows.filter(w => w.address !== now.address && !w.floating).sort((a, b) => a.focusHistoryID - b.focusHistoryID)[0]
+        const last = windows.filter(w => w.address !== now.address && !w.floating && !full(w.workspace.id)).sort((a, b) => a.focusHistoryID - b.focusHistoryID)[0]
         return last && items.find(i => i.address === last.address && (i.kind === "window" || i.paneActive)) || Logic.neighbour(pages, now.key, 1)
     }
     function newPane() {
         const now = backItem()
-        if (!now) return send("new_pane")
+        if (!now || full(now.view)) return send("new_pane")
         ownWindow(now, a => {
             awaitWindow(null, null, b => {
                 const w = windows.find(c => c.address === a)
@@ -680,7 +692,7 @@ ShellRoot {
     property string gridTried: ""
     function gridFit() {
         const c = Logic.columns(windows, turned), panes = c.left.concat(c.right), text = [c.view, c.left.length, c.right.length, !!c.turn, !!turned[c.view]].join()
-        if (detaching || starting || Date.now() - settling < 200) return
+        if (detaching || starting || !calmYet()) return
         // Two left, or one: they are told from the first one again, in the order of the list.
         if (turned[c.view] && panes.length < 3) {
             const share = panes.length < 2 ? 0 : c.stacked ? panes[0].size[1] / (panes[0].size[1] + panes[1].size[1]) : panes[0].size[0] / (panes[0].size[0] + panes[1].size[0])
@@ -691,14 +703,14 @@ ShellRoot {
         if (!c.change || text === gridTried) return
         gridTried = text; gridAgain.restart()
         if (c.turn) { setTurned(c.view, false); dispatch([layoutCall("left")]); return settled.restart() }
-        dispatch(Array(Math.abs(c.change)).fill('hl.dsp.layout("' + (c.change > 0 ? "addmaster" : "removemaster") + '")'))
+        dispatch(masterCalls(c.change))
         wmDebounce.restart()
     }
     Timer { id: gridAgain; interval: 1500; onTriggered: root.gridTried = "" }
     // The screen follows the list: its pages from left to right, then from top to bottom.
     function arrange() {
         const c = Logic.columns(windows, turned)
-        if (c.change || detaching || starting || held.length || Date.now() - settling < 200) return
+        if (c.change || detaching || starting || held.length || !calmYet()) return
         const swaps = Logic.exchanges(windows, all.filter(i => i.view === c.view && i.address).map(i => i.address), turned), text = c.view + JSON.stringify(swaps)
         if (!swaps.length || text === gridTried) return
         gridTried = text; gridAgain.restart()
@@ -820,7 +832,7 @@ ShellRoot {
     // Back in the list as a page of its own, or beside the page behind it.
     function floatBack(item, beside, side) {
         if (!valid(item.address)) return
-        const back = beside ? backItem() : null, w = back && windows.find(c => c.address === back.address)
+        const page = beside ? backItem() : null, back = page && !full(page.view, item) ? page : null, w = back && windows.find(c => c.address === back.address)
         const calls = w && side ? sideCalls(w.workspace.id, item, item.address, side, .5) : []
         floatHold.restart()
         dispatch(['hl.dsp.window.pin({action="disable",' + win(item.address) + '})', moveCall(item.address, w ? w.workspace.id : '"emptynm"', true), 'hl.dsp.window.float({action="disable",' + win(item.address) + '})', 'hl.dsp.window.tag({tag="-hover",' + win(item.address) + '})', 'hl.dsp.window.tag({tag="-over",' + win(item.address) + '})', focusCall(item.address)].concat(calls))
@@ -1153,7 +1165,7 @@ ShellRoot {
         // The edges of a row are the places before and after it.
         const before = part < .2, after = part > .8
         dropOut = !over || over.view === null || over.view !== drag.view
-        const inside = over && over.key !== drag.key && !over.low && !drag.low && !over.hover && !drag.hover && !before && !after ? over.key : ""
+        const inside = over && over.key !== drag.key && !over.low && !drag.low && !over.hover && !drag.hover && !before && !after && (over.kind === "gap" || !full(over.view, drag)) ? over.key : ""
         if (inside && over.kind === "gap") { hold.stop(); overKey = ""; mergeKey = inside }
         else if (inside !== overKey || mergeKey !== inside && !hold.running) { overKey = inside; mergeKey = ""; inside ? hold.restart() : hold.stop() }
         // Two columns: the place it takes. One column, or inside its own group: the line between two rows.
@@ -1757,7 +1769,7 @@ ShellRoot {
     property string windowsText: ""
     function readWindows() {
         hypr.ask("j/clients", text => {
-            if (text === windowsText) return lowSettle()
+            if (text === windowsText) { if (fitLate) { gridFit(); arrange() } return lowSettle() }
             try { windows = trayMenus(JSON.parse(text)); windowsText = text; refresh(); welcome(); gridFit(); arrange(); pushOut(); settleFloats(); lowSettle() } catch(e) { console.warn(e) }
         })
     }
@@ -2871,8 +2883,10 @@ ShellRoot {
     // "left", "right", "up" or "down" for the page that has this side for itself, "" for one that shares its part with others.
     function placeOf(i) {
         if (i.low || i.hover || i.view === null) return i.low ? "bar" : i.hover ? "float" : "alone"
-        const side = Logic.sideOf(windows, i.view), w = Logic.sideHolder(windows, i.view)
-        return !side ? "" : w.address === i.address ? side : groupOf(i).length > 2 ? "" : {left: "right", up: "down"}[side]
+        const side = Logic.sideOf(windows, i.view), w = Logic.sideHolder(windows, i.view), group = groupOf(i)
+        // Two by two: the one at the top of its column has what this column gives.
+        if (group.length > 3) return ["left", "right"][group.findIndex(o => o.key === i.key)] || ""
+        return !side ? "" : w.address === i.address ? side : group.length > 2 ? "" : {left: "right", up: "down"}[side]
     }
     // Those it is shown with, or would be: its group, otherwise what is on the screen. None for the page that is there alone.
     function matesOf(i) { const b = i.view !== null && !i.low && !i.hover ? i : backItem(); return b ? groupOf(b).filter(o => o.key !== i.key) : [] }

@@ -8,7 +8,8 @@ Column {
     id: options
     // "left", "right", "up", "down", "alone", "float" or "bar"; "" when it shares its part of the screen.
     property string place: "alone"
-    // Titles of the pages it is shown with, or would be. None: it is the one on the screen.
+    // Titles of the pages it is shown with, or would be. None: it is the one on the screen. Four pages at most, two by two:
+    // the fourth one only chooses its column, and there is no room for a fifth.
     property var mates: []
     readonly property int count: mates.length + 1
     readonly property string names: mates.length > 2 ? mates[0] + " and " + (mates.length - 1) + " others" : mates.join(" and ")
@@ -41,13 +42,13 @@ Column {
         id: choice
         property string to
         readonly property bool side: ["left", "right", "up", "down"].includes(to)
-        on: options.place === to; enabled: !on && (!side || options.count > 1 && (options.count < 4 || to === "left" || to === "right"))
+        on: options.place === to; enabled: !on && (!side || options.count > 1 && options.count < 4 || options.count === 4 && (to === "left" || to === "right"))
         onContainsMouseChanged: if (containsMouse) options.aimed = to; else if (options.aimed === to) options.aimed = ""
         onClicked: options.placed(to)
         Item {
             x: Px.at((parent.width - 40) / 2); y: Px.at((parent.height - 45) / 2); width: 40; height: 25
             Repeater {
-                model: Logic.drawn(choice.side ? Logic.sided(choice.to, Math.max(2, options.count)) : Logic.shapes[choice.to], 40, 25, 1)
+                model: Logic.drawn(choice.side ? Logic.sided(choice.to, Math.max(2, Math.min(4, options.count))) : Logic.shapes[choice.to], 40, 25, 1)
                 delegate: Rectangle {
                     required property var modelData
                     x: Px.at(modelData.x); y: Px.at(modelData.y); width: Px.at(modelData.w); height: Px.at(modelData.h)
@@ -64,7 +65,7 @@ Column {
         leftPadding: 12; rightPadding: 12; verticalAlignment: Text.AlignVCenter
         readonly property var words: ({left: "On the left of ", right: "On the right of ", up: "Above ", down: "Under "})
         text: options.aimed === "alone" ? "The whole screen" : options.aimed === "float" ? "In front of everything" : options.aimed === "bar" ? "At the bottom of the bar"
-            : options.count < 2 ? "On the screen now: choose from another tab" : options.count > 3 && (options.aimed === "up" || options.aimed === "down") ? "Three pages at most" : (words[options.aimed] || "With ") + options.names
+            : options.count < 2 ? "On the screen now: choose from another tab" : options.count > 4 ? "Four pages at most on the screen" : (words[options.aimed] || "With ") + options.names
         elide: Text.ElideRight; textFormat: Text.PlainText; font.pixelSize: 12; color: options.aimed ? "#ffffff" : "#8b8b94"
     }
     Said { visible: !options.flat; width: parent.width; height: Px.at(24) }
