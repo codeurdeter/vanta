@@ -13,6 +13,8 @@ Column {
     // A page of Chrome, and whether the whole page is silent.
     property bool tab: false
     property bool muted: false
+    // Height of a line: that of a row, the black line under it included, so that what is beside it in the other column stays level with it (owner).
+    property real line: 32
     // Everything on one line.
     property bool flat: false
     property color ink: "#a5a5ae"
@@ -45,7 +47,7 @@ Column {
     }
     // The volume is the one of the video itself, the same slider as in its page. Without one, the volume of the program.
     Cells {
-        width: parent.width
+        width: parent.width; height: deck.line - (moment.visible ? 0 : Px.gap)
         Key { visible: deck.buttons; enabled: deck.player ? deck.player.canGoPrevious : deck.inPage && !!deck.sound.steps; glyph: "skip-back"; onClicked: deck.player ? deck.player.previous() : deck.told({step: -1}) }
         Key { visible: deck.buttons; enabled: deck.inPage || !!deck.player && deck.player.canTogglePlaying; size: 18; glyph: deck.going ? "pause" : "play"; onClicked: deck.inPage ? deck.told({play: !deck.going}) : deck.player.togglePlaying() }
         Key { visible: deck.buttons; enabled: deck.player ? deck.player.canGoNext : deck.inPage && !!deck.sound.steps; glyph: "skip-forward"; onClicked: deck.player ? deck.player.next() : deck.told({step: 1}) }
@@ -67,7 +69,8 @@ Column {
     }
     // The moment it is at, alone on its line when there is no room beside the buttons.
     Cells {
-        visible: !deck.flat && deck.length > 0; width: parent.width
+        id: moment
+        visible: !deck.flat && deck.length > 0; width: parent.width; height: deck.line - Px.gap
         Item { implicitWidth: 12; implicitHeight: 1 }
         Moment { id: under; implicitHeight: 22 }
         Stamp { of: under }

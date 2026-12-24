@@ -1429,7 +1429,7 @@ ShellRoot {
         const time = inPage ? s.duration > 0 : !!p && p.positionSupported && p.lengthSupported && p.length > 0 && p.length < 360000
         return inPage || p || strip ? {buttons: inPage || !!p, strip: strip, time: time} : null
     }
-    function deckTall(i) { const p = deckParts(i); return p ? Px.at(28) + (p.time && !flatRow(i) ? Px.at(22) : 0) + Px.gap : 0 }
+    function deckTall(i) { const p = deckParts(i); return p ? rowHeight * (p.time && !flatRow(i) ? 2 : 1) : 0 }
     function deck(item) {
         const next = Object.assign({}, decks)
         if (next[item.key]) delete next[item.key]; else next[item.key] = true
@@ -1602,6 +1602,23 @@ ShellRoot {
         for (const f of floats) if (f.shown) putAway(f.address)
         blank = true; dispatch(['hl.dsp.focus({workspace="emptynm"})'].concat(lowFront && valid(lowFront.address) ? [focusCall(lowFront.address)] : [])); refresh()
     }
+    // The room beside the bar: vanta_room() of our hyprland.lua gives it to the view on the screen only. A reserved area would
+    // change all pages at each step while the edge is pulled, hidden ones too. Without that function: a reserved area.
+    // One order at a time, the last width wins. A bar that grows is drawn first and covers the page for a picture or two; one that
+    // gets narrower lets the page come first: never a hole between the two.
+    property real roomGiven: 0
+    Timer { id: roomSoon; interval: 25; onTriggered: root.giveRoom() }
+    property bool roomRefused: false
+    property real roomAsked: 0
+    property bool roomLate: false
+    function giveRoom() {
+        if (Date.now() - roomAsked < 1500) { roomLate = true; return }
+        roomAsked = Date.now(); roomGiven = panel.narrow
+        hypr.ask("eval vanta_room(" + Math.round(panel.narrow) + ', "' + (panel.screen ? panel.screen.name : "") + '")', text => {
+            roomAsked = 0; roomRefused = !/^ok/.test(text)
+            if (roomLate) { roomLate = false; giveRoom() }
+        })
+    }
     // Its edge, pulled by itself or with the lines that meet it.
     property real edgeWanted: 0
     property int widthBefore: 240
@@ -1723,6 +1740,7 @@ ShellRoot {
             // Some programs animate their title all the time: titles alone are read four times a second.
             if (message.startsWith("windowtitlev2>>")) { if (!titles.running) titles.start(); return }
             // A new title also repeats which window is active: only a real change counts.
+            if (message.startsWith("configreloaded")) root.giveRoom()
             if (root.blank && /^activewindowv2>>[0-9a-f]+/.test(message)) { root.blank = false; root.activeMessage = "" }
             if (message.startsWith("activewindowv2>>")) { if (message === root.activeMessage) return; root.activeMessage = message }
             if (/^(openwindow|closewindow|activewindowv2|movewindowv2|workspacev2|fullscreen|configreloaded|changefloatingmode)>>/.test(message) && !wmDebounce.running) wmDebounce.start() } }
@@ -1757,7 +1775,7 @@ ShellRoot {
         // Qt walks through every item while it changes, and stops the whole bar if one of them moves under its feet.
         readonly property real scaleNow: devicePixelRatio
         onScaleNowChanged: Qt.callLater(takeScale)
-        Component.onCompleted: takeScale()
+        Component.onCompleted: { takeScale(); root.giveRoom() }
         function takeScale() { if (devicePixelRatio > 0) Px.dpr = devicePixelRatio }
         // Between two blocks: one pixel, two only from a zoom of 200 % or on a very dense screen, and so on.
         Binding { target: Px; property: "gap"; value: { const mm = panel.screen ? panel.screen.physicalPixelDensity : 0; return Math.max(1, Math.floor(Px.dpr + .01), Math.min(4, Math.round(.16 * (mm > 1 ? mm * Px.dpr : 6)))) / Px.dpr } }
@@ -1766,8 +1784,8 @@ ShellRoot {
         readonly property real narrow: root.expanded ? Math.min(Math.max(root.barWidth, root.lowNeed), root.barMost) : 32
         implicitWidth: root.filled ? root.screenWide : narrow
         // (the pages beside it have moved, and nothing says so)
-        onNarrowChanged: settled.restart()
-        exclusiveZone: narrow
+        onNarrowChanged: { if (narrow > root.roomGiven) { if (!roomSoon.running) roomSoon.start() } else root.giveRoom(); settled.restart() }
+        exclusiveZone: root.roomRefused ? narrow : 0
         // Its background leaves a hole where a page of the bar lies: seen and clicked through it.
         color: "transparent"
         mask: root.holes.length ? holed : null
@@ -2107,7 +2125,7 @@ ShellRoot {
                         y: row.tall + row.optionsTall; width: parent.width - (row.place.cut ? Px.gap : 0)
                         active: !!row.parts
                         sourceComponent: Deck {
-                            flat: row.flat; buttons: !!row.parts && row.parts.buttons; strip: !!row.parts && row.parts.strip
+                            line: root.rowHeight; flat: row.flat; buttons: !!row.parts && row.parts.buttons; strip: !!row.parts && row.parts.strip
                             ink: row.over && !root.drag || row.modelData.active ? "#b4b4bc" : "#6b6b75"; tab: row.modelData.kind === "tab"; muted: !!row.modelData.muted; sound: row.modelData.sound || null
                             player: row.sounding ? row.sounding.player : null; nodes: row.sounding ? row.sounding.nodes : []
                             onTold: what => root.setSound(row.modelData.id, what)
