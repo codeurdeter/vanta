@@ -8,6 +8,8 @@ use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 use zbus::MatchRule;
 
 const NM: &str = "org.freedesktop.NetworkManager";
+/// The second card, made by vanta-hotspot to share the connection: never the one that joins a network.
+pub const HOTSPOT: &str = "hotspot0";
 const ROOT: &str = "/org/freedesktop/NetworkManager";
 type Settings<'a> = HashMap<&'a str, HashMap<&'a str, Value<'a>>>;
 
@@ -20,7 +22,7 @@ fn read<T: TryFrom<OwnedValue>>(bus: &Connection, path: &str, face: &str, name: 
 fn find(bus: &Connection, name: &str) -> zbus::Result<Option<(OwnedObjectPath, OwnedObjectPath, bool)>> {
     let cards: Vec<OwnedObjectPath> = bus.call_method(Some(NM), ROOT, Some(NM), "GetDevices", &())?.body().deserialize()?;
     let wireless = format!("{NM}.Device.Wireless");
-    let Some(card) = cards.into_iter().find(|c| read::<u32>(bus, c, &format!("{NM}.Device"), "DeviceType") == Some(2)) else { return Ok(None) };
+    let Some(card) = cards.into_iter().find(|c| read::<u32>(bus, c, &format!("{NM}.Device"), "DeviceType") == Some(2) && read::<String>(bus, c, &format!("{NM}.Device"), "Interface").as_deref() != Some(HOTSPOT)) else { return Ok(None) };
     let points: Vec<OwnedObjectPath> = bus.call_method(Some(NM), &card, Some(&*wireless), "GetAllAccessPoints", &())?.body().deserialize()?;
     let face = format!("{NM}.AccessPoint");
     let best = points.into_iter().filter(|p| read::<Vec<u8>>(bus, p, &face, "Ssid").is_some_and(|s| s == name.as_bytes())).max_by_key(|p| read::<u8>(bus, p, &face, "Strength").unwrap_or(0));

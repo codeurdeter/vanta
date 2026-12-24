@@ -149,7 +149,7 @@ fn wifi(c: &Connection) -> Wifi {
     let all = objects(c, NM, "/org/freedesktop").unwrap_or_default();
     let get = |path: &str, face: &str| all.iter().find(|(p, _)| p.as_str() == path).and_then(|(_, f)| f.get(&format!("{NM}{face}")));
     let Some(root) = get(NM_PATH, "") else { return Wifi::default() };
-    let Some((card, _)) = all.iter().find(|(_, f)| f.contains_key(&format!("{NM}.Device.Wireless"))) else { return Wifi::default() };
+    let Some((card, _)) = all.iter().find(|(_, f)| f.contains_key(&format!("{NM}.Device.Wireless")) && f.get(&format!("{NM}.Device")).is_none_or(|d| d.text("Interface") != crate::system::wifi::HOTSPOT)) else { return Wifi::default() };
     let card = card.to_string();
     let device = get(&card, ".Device");
     let live = device.map_or(String::new(), |d| d.text("ActiveConnection"));

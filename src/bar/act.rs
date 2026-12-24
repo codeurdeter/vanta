@@ -9,8 +9,9 @@ use std::rc::Rc;
 /// Every command of the bar once: all are found by name in the field, the usual ones are tiles of the settings. French words are
 /// kept as search aliases. id, group, short name, name, words, sign, stops the computer.
 type Told = (&'static str, &'static str, &'static str, &'static str, &'static str, &'static str, bool);
-const ACTIONS: [Told; 32] = [
+const ACTIONS: [Told; 33] = [
     ("wifi", "link", "Wi-Fi", "Wi-Fi", "network internet reseau connexion", "wifi", false),
+    ("hotspot", "link", "Hotspot", "Wi-Fi hotspot", "share connection partage partager connexion reseau point acces", "router", false),
     ("bluetooth", "link", "Bluetooth", "Bluetooth", "headphones device casque", "bluetooth", false),
     ("tailscale", "link", "Tailscale", "Tailscale", "vpn", "network", false),
     ("phone", "link", "Phone", "Phone", "kde connect telephone portable mobile android ring sonner envoyer", "smartphone", false),
@@ -52,6 +53,7 @@ impl Bar {
         for a in &mut out {
             match &*a.id {
                 "wifi" => a.on = self.status.0,
+                "hotspot" => a.on = self.status.3,
                 "tailscale" => a.on = self.status.1,
                 "drive" => a.on = self.status.2 == Some(true),
                 "keys" => a.on = self.page == "keys",
@@ -81,6 +83,7 @@ impl Bar {
         }
         match &*a.id {
             "wifi" => self.show("wifi"),
+            "hotspot" => self.run(&["vanta-hotspot", "toggle"]),
             "bluetooth" => self.show("bluetooth"),
             "phone" => self.show("phone"),
             "sound" => self.show("sound"),
@@ -947,7 +950,7 @@ impl Bar {
     pub fn ask_status(&mut self) {
         if self.personal {
             let s = self.system;
-            self.mail.job(move || s.status(), |b: &mut Bar, v| { let s = &v["status"]; b.status = (s["network"] == true, s["ip"] == true, s["drive"].as_bool()) })
+            self.mail.job(move || s.status(), |b: &mut Bar, v| { let s = &v["status"]; b.status = (s["network"] == true, s["ip"] == true, s["drive"].as_bool(), s["hotspot"] == true) })
         }
     }
 }

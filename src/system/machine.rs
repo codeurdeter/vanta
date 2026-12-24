@@ -130,7 +130,7 @@ impl System {
         let up = |name: &str| std::fs::read_to_string(net.join(name).join("operstate")).is_ok_and(|s| matches!(s.trim(), "up" | "unknown"));
         let cards: Vec<String> = std::fs::read_dir(net).map(|d| d.flatten().map(|d| d.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
         // A real card has a device behind it; the others are made by programs.
-        let network = cards.iter().any(|c| net.join(c).join("device").exists() && std::fs::read_to_string(net.join(c).join("carrier")).is_ok_and(|s| s.trim() == "1") && up(c));
+        let network = cards.iter().any(|c| c != super::wifi::HOTSPOT && net.join(c).join("device").exists() && std::fs::read_to_string(net.join(c).join("carrier")).is_ok_and(|s| s.trim() == "1") && up(c));
         let routes = std::fs::read_to_string("/proc/net/fib_trie").unwrap_or_default();
         // Addresses of Tailscale are 100.64.0.0/10, and the card exists only while it runs.
         let vpn = cards.iter().any(|c| c.starts_with("tailscale")) && routes.lines().any(|l| l.trim().strip_prefix("|-- 100.").and_then(|r| r.split('.').next()?.parse::<u8>().ok()).is_some_and(|n| (64..128).contains(&n)));
@@ -138,7 +138,7 @@ impl System {
             let place = std::fs::canonicalize(&home).unwrap_or(home.into()).join("drive");
             std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default().lines().any(|l| l.split(' ').nth(4).is_some_and(|p| Path::new(p) == place))
         });
-        json!({"status": {"network": network, "ip": vpn, "drive": drive}})
+        json!({"status": {"network": network, "ip": vpn, "drive": drive, "hotspot": up(super::wifi::HOTSPOT)}})
     }
 }
 

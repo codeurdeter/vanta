@@ -1,5 +1,5 @@
 //! The icons, by name. Written by tools/icons.py: add one there.
-const SIGNS: [(&str, char); 77] = [
+const SIGNS: [(&str, char); 78] = [
     ("arrow-left", '\u{e048}'),
     ("arrow-right", '\u{e049}'),
     ("battery", '\u{e053}'),
@@ -55,6 +55,7 @@ const SIGNS: [(&str, char); 77] = [
     ("puzzle", '\u{e29c}'),
     ("rotate-ccw", '\u{e148}'),
     ("rotate-cw", '\u{e149}'),
+    ("router", '\u{e3bf}'),
     ("scan-text", '\u{e538}'),
     ("search", '\u{e151}'),
     ("settings", '\u{e154}'),
