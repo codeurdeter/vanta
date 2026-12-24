@@ -406,7 +406,6 @@ ShellRoot {
     property bool starting: false
     property bool closing: false
     property var pairs: []
-    property var pairRatio
     property var refloat: []
     property string wanted: ""
     readonly property string session: Quickshell.env("HYPRLAND_INSTANCE_SIGNATURE")
@@ -427,7 +426,7 @@ ShellRoot {
         if (!m || !m.rows.length) return
         space = m.space || ""; waiting = m.rows; starting = true
         // Same session: the bar alone was restarted. New session: the applications are opened again.
-        if (m.session === session) { wanted = ""; startEnd.interval = 6000; chromeMap = m.map || {} }
+        if (m.session === session) { wanted = ""; startEnd.interval = 6000; chromeMap = m.map || {}; for (const r of m.rows) if (r.side === "right" || r.side === "down") setTurned(r.view, true) }
         else { wanted = m.active; startEnd.interval = 30000; m.session = session; memory.setText(JSON.stringify(m)); reopen.start() }
         startEnd.start()
     }
@@ -472,13 +471,17 @@ ShellRoot {
         id: pairing; interval: 250
         onTriggered: {
             if (root.detaching) return restart()
-            if (root.pairRatio) root.dispatch(['hl.dsp.layout("mfact exact ' + root.pairRatio + '")'])
-            root.pairRatio = undefined
             while (root.pairs.length) {
+                if (root.pairs[0].holder) {
+                    const h = root.pairs[0], page = root.all.find(i => i.key === h.holder)
+                    root.pairs = root.pairs.slice(1)
+                    if (page && page.view !== null) { root.settle(page, h.side, h.ratio); return restart() }
+                    continue
+                }
                 const p = root.pairs[0], a = root.all.find(i => i.key === p.left), b = root.all.find(i => i.key === p.right)
                 root.pairs = root.pairs.slice(1)
                 if (!a || !b || a.view !== null && a.view === b.view) continue
-                root.join(a, b, !!p.stack); root.pairRatio = p.ratio; return restart()
+                root.join(a, b, p.side); return restart()
             }
             while (root.refloat.length) {
                 const f = root.refloat[0], page = root.all.find(i => i.key === f.key)
@@ -566,11 +569,41 @@ ShellRoot {
         if (tab) { const map = Object.assign({}, chromeMap); map[tab.windowId] = created.address; chromeMap = map }
         d.done(created.address)
     }
-    // Pages shown together are side by side, or one above the other (three at most): the compositor keeps it for each view.
-    function layoutCall(top) { return 'hl.dsp.layout("orientation' + (top ? "top" : "left") + '")' }
-    function stacked(i) { return i.view !== null && Logic.stacked(windows, i.view) }
+    // Pages shown together: one has a side of the screen, the others share the rest. The compositor keeps the side of its first
+    // page for each view; turned: those where it is on the right or under the others.
+    property var turned: ({})
+    function setTurned(view, on) { if (!!turned[view] !== on) turned = Object.assign({}, turned, {[view]: on}) }
+    function layoutCall(side) { return 'hl.dsp.layout("orientation' + ({up: "top", down: "bottom"}[side] || side) + '")' }
+    function swapCall(s) { return 'hl.dsp.window.swap({window="address:' + s[0] + '",target="address:' + s[1] + '"})' }
+    function shareCall(ratio) { return 'hl.dsp.layout("mfact exact ' + ratio.toFixed(4) + '")' }
     function groupOf(i) { return i.view === null ? [i] : all.filter(o => o.view === i.view && !o.hover && !o.low) }
-    function turn(i, top) { if (valid(i.address) && groupOf(i).length < 4) { dispatch([focusCall(i.address), layoutCall(top)]); settled.restart() } }
+    // What gives a side to a page in this view, there already or just moved in: the calls, and the list in the same order.
+    // ratio: share of the part on the left, or above.
+    property real settling: 0
+    function sideCalls(view, item, address, side, ratio) {
+        const s = Logic.giveSide(windows, view, address, side, turned), group = all.filter(i => i.view === view || i.key === item.key), keyOf = a => a === address ? item.key : (group.find(i => i.address === a) || all.find(i => i.address === a) || {}).key
+        const keys = s.list.map(keyOf).filter(k => k), away = s.way === "right" || s.way === "down"
+        order = Logic.gathered(order, keys, item.key)
+        setTurned(view, away); settling = Date.now()
+        return [layoutCall(s.way)].concat(s.swaps.map(swapCall), s.list.length > 3 || ratio === undefined ? [] : [shareCall(away ? 1 - ratio : ratio)])
+    }
+    // A page of a group takes this side of the screen; the others share the rest.
+    function settle(item, side, ratio) {
+        if (!valid(item.address) || item.view === null) return
+        dispatch([focusCall(item.address)].concat(sideCalls(item.view, item, item.address, side, ratio)))
+        refresh(); settled.restart()
+    }
+    // The same for a page that is not on the screen yet: it joins `target`.
+    function settleBeside(target, item, side) {
+        if (!target || !item || target.key === item.key || detaching) return
+        ownWindow(target, a => ownWindow(item, b => {
+            const w = windows.find(c => c.address === a)
+            if (!w || a === b) return
+            const view = w.workspace.id, calls = sideCalls(view, item, b, side, .5)
+            place(b, view)
+            dispatch([moveCall(b, view, true)].concat(calls)); refresh(); settled.restart()
+        }))
+    }
     // Exchanges the current page with the one beside it: the list first, the screen follows.
     function exchange(by) {
         const now = currentItem(), w = now && now.view !== null && !now.low && !now.hover && Logic.sideways(windows, now.address, by), other = w && all.find(i => i.address === w.address && i.view === now.view)
@@ -582,11 +615,13 @@ ShellRoot {
     function turnKey() {
         const now = currentItem()
         if (!now || now.low || now.hover) return
-        now.view !== null ? turn(now, !stacked(now)) : join(now, mate(now), true)
+        if (now.view === null) return settleBeside(mate(now), now, "up")
+        const side = Logic.sideOf(windows, now.view), w = Logic.sideHolder(windows, now.view), page = w && groupOf(now).find(i => i.address === w.address)
+        if (page) { settle(page, {left: "up", up: "left", right: "down", down: "right"}[side]); if (page.key !== now.key) dispatch([focusCall(now.address)]) }
     }
-    // Show `item` to the right of `target`, or under it (top). A group keeps its way when nothing is asked.
+    // Show `item` with `target`, after it: on the right, or under it when `side` is "up". A group keeps its way.
     // The rest of their Chrome windows stays where it was.
-    function join(target, item, top) {
+    function join(target, item, side) {
         if (!target || !item || target.key === item.key || detaching) return
         ownWindow(target, a => ownWindow(item, b => {
             const w = windows.find(c => c.address === a)
@@ -596,7 +631,8 @@ ShellRoot {
             order = Logic.moved(order, item.key, last + 1)
             place(b, w.workspace.id)
             const many = group.filter(k => k !== item.key).length
-            dispatch([moveCall(b, w.workspace.id, true)].concat(many < 2 || top !== undefined && many < 3 ? [layoutCall(!!top)] : []))
+            dispatch([moveCall(b, w.workspace.id, true)].concat(many < 2 ? [layoutCall(side || "left")] : []))
+            if (many < 2) setTurned(w.workspace.id, false)
             settled.restart()
         }))
     }
@@ -643,22 +679,30 @@ ShellRoot {
     // The compositor puts one page on the left and piles up the others: from four on, half of them go to the left.
     property string gridTried: ""
     function gridFit() {
-        const c = Logic.columns(windows), text = [c.view, c.left.length, c.right.length, !!c.turn].join()
-        if (!c.change || detaching || text === gridTried) return
+        const c = Logic.columns(windows, turned), panes = c.left.concat(c.right), text = [c.view, c.left.length, c.right.length, !!c.turn, !!turned[c.view]].join()
+        if (detaching || starting || Date.now() - settling < 200) return
+        // Two left, or one: they are told from the first one again, in the order of the list.
+        if (turned[c.view] && panes.length < 3) {
+            const share = panes.length < 2 ? 0 : c.stacked ? panes[0].size[1] / (panes[0].size[1] + panes[1].size[1]) : panes[0].size[0] / (panes[0].size[0] + panes[1].size[0])
+            setTurned(c.view, false); settling = Date.now()
+            dispatch([layoutCall(c.stacked ? "up" : "left")].concat(share && (all.find(i => i.view === c.view) || {}).address !== panes[1].address ? [swapCall([panes[1].address, panes[0].address])] : [], share ? [shareCall(share)] : []))
+            return settled.restart()
+        }
+        if (!c.change || text === gridTried) return
         gridTried = text; gridAgain.restart()
-        if (c.turn) { dispatch([layoutCall(false)]); return settled.restart() }
+        if (c.turn) { setTurned(c.view, false); dispatch([layoutCall("left")]); return settled.restart() }
         dispatch(Array(Math.abs(c.change)).fill('hl.dsp.layout("' + (c.change > 0 ? "addmaster" : "removemaster") + '")'))
         wmDebounce.restart()
     }
     Timer { id: gridAgain; interval: 1500; onTriggered: root.gridTried = "" }
     // The screen follows the list: its pages from left to right, then from top to bottom.
     function arrange() {
-        const c = Logic.columns(windows)
-        if (c.change || detaching || starting || held.length) return
-        const swaps = Logic.exchanges(windows, all.filter(i => i.view === c.view && i.address).map(i => i.address)), text = c.view + JSON.stringify(swaps)
+        const c = Logic.columns(windows, turned)
+        if (c.change || detaching || starting || held.length || Date.now() - settling < 200) return
+        const swaps = Logic.exchanges(windows, all.filter(i => i.view === c.view && i.address).map(i => i.address), turned), text = c.view + JSON.stringify(swaps)
         if (!swaps.length || text === gridTried) return
         gridTried = text; gridAgain.restart()
-        dispatch(swaps.map(s => 'hl.dsp.window.swap({window="address:' + s[0] + '",target="address:' + s[1] + '"})'))
+        dispatch(swaps.map(swapCall))
         wmDebounce.restart()
     }
     // Where every row is, in the list and among those of the pages shown in the bar.
@@ -774,11 +818,12 @@ ShellRoot {
         } }
     }
     // Back in the list as a page of its own, or beside the page behind it.
-    function floatBack(item, beside, top) {
+    function floatBack(item, beside, side) {
         if (!valid(item.address)) return
         const back = beside ? backItem() : null, w = back && windows.find(c => c.address === back.address)
+        const calls = w && side ? sideCalls(w.workspace.id, item, item.address, side, .5) : []
         floatHold.restart()
-        dispatch(['hl.dsp.window.pin({action="disable",' + win(item.address) + '})', moveCall(item.address, w ? w.workspace.id : '"emptynm"', true), 'hl.dsp.window.float({action="disable",' + win(item.address) + '})', 'hl.dsp.window.tag({tag="-hover",' + win(item.address) + '})', 'hl.dsp.window.tag({tag="-over",' + win(item.address) + '})', focusCall(item.address)])
+        dispatch(['hl.dsp.window.pin({action="disable",' + win(item.address) + '})', moveCall(item.address, w ? w.workspace.id : '"emptynm"', true), 'hl.dsp.window.float({action="disable",' + win(item.address) + '})', 'hl.dsp.window.tag({tag="-hover",' + win(item.address) + '})', 'hl.dsp.window.tag({tag="-over",' + win(item.address) + '})', focusCall(item.address)].concat(calls))
         setOver(item.address, 0)
         change(item.address, {tags: [], floating: false, pinned: false})
     }
@@ -2112,7 +2157,8 @@ ShellRoot {
                         active: row.asked
                         sourceComponent: Options {
                             flat: row.flat
-                            place: root.placeOf(row.modelData); first: row.modelData.block === "first"; together: root.groupOf(row.modelData).length; readonly property var hostRow: root.hostOf(row.modelData); host: hostRow ? hostRow.title : ""; hosts: hostRow ? root.groupOf(hostRow).length : 0; pinned: !!row.modelData.locked; tab: row.modelData.kind === "tab"; spaces: root.otherSpaces(row.modelData)
+                            line: root.rowHeight
+                            place: root.placeOf(row.modelData); mates: root.matesOf(row.modelData).map(i => i.title); pinned: !!row.modelData.locked; tab: row.modelData.kind === "tab"; spaces: root.otherSpaces(row.modelData)
                             sleepy: tab && !row.modelData.paneActive && !row.modelData.audible && !row.modelData.discarded
                             onPlaced: where => root.putAt(row.modelData, where)
                             onAsked: what => root.askFor(row.modelData, what)
@@ -2165,7 +2211,8 @@ ShellRoot {
                         height: row.tall
                         anchors { right: parent.right; top: parent.top }
                         // From the right: the cross, the arrow, the sound. The first two are always there, the sound when there is some.
-                        Glyph { visible: root.personal && !row.vacant && (!!row.sounding || row.modelData.deck); width: 30; height: parent.height; size: 16; idle: row.parts ? "#ffffff" : row.over || row.modelData.active ? "#b4b4bc" : "#6b6b75"; glyph: row.modelData.muted || row.modelData.sound && row.modelData.sound.muted ? "volume-x" : "volume-2"; onClicked: root.deck(row.modelData) }
+                        // One sign of sound at a time: once its controls are open, they have it, and here a quiet line folds them.
+                        Glyph { visible: root.personal && !row.vacant && (!!row.sounding || row.modelData.deck); width: 30; height: parent.height; size: 16; idle: row.parts ? (row.over ? "#c4c4cc" : "#55555e") : row.over || row.modelData.active ? "#b4b4bc" : "#6b6b75"; glyph: row.parts ? "minus" : row.modelData.muted || row.modelData.sound && row.modelData.sound.muted ? "volume-x" : "volume-2"; onClicked: root.deck(row.modelData) }
                         // It points where the choices unfold: down in the list, up in the stack of the bar, which grows from the bottom.
                         Glyph { visible: !row.vacant && !row.modelData.born && (row.asked || !row.modelData.locked); width: 30; height: parent.height; size: 16; idle: row.asked ? "#ffffff" : row.over ? "#c4c4cc" : "#55555e"; glyph: row.asked === !!row.modelData.low ? "chevron-down" : "chevron-up"; onClicked: root.options = row.asked ? "" : row.modelData.key }
                         // Without pictures the number takes the place of the cross.
@@ -2530,20 +2577,24 @@ ShellRoot {
         BarEdge { anchors.fill: parent; mark: -2.5; from: rim.margins.left; onPressedChanged: rim.held = pressed ? panel.width : -1 }
     }
     // ---- Dividers between panes, and the shield above Chrome ---------------------------
-    readonly property var dividers: Logic.dividers(windows)
+    readonly property var dividers: Logic.dividers(windows, turned)
     readonly property var screenOf: { const w = focused; return w && Quickshell.screens.find(s => w.at[0] >= s.x && w.at[0] < s.x + s.width && w.at[1] >= s.y && w.at[1] < s.y + s.height) || Quickshell.screens[0] }
     function resizePane(line, ratio) {
-        if (line.key === "main") dispatch(['hl.dsp.layout("mfact exact ' + ratio.toFixed(4) + '")'])
+        if (line.key === "main") dispatch([shareCall(line.flip ? 1 - ratio : ratio)])
         else {
-            // Relative steps from the last edge asked for, not from the last one read.
-            const target = Math.round(line.from + ratio * line.size), was = heldEdges[line.key]
-            dispatch(['hl.dsp.window.resize({' + (line.vertical ? "x=" + (target - was) + ",y=0" : "x=0,y=" + (target - was)) + ',relative=true,window="address:' + line.address + '"})'])
+            // Relative steps from the last edge asked for, not from the last one read. The compositor counts them on the whole
+            // width of the screen, the room of the bar included.
+            const target = Math.round(line.from + ratio * line.size), was = heldEdges[line.key], scale = line.vertical && !roomRefused ? (line.size + panel.narrow) / line.size : 1
+            const step = Math.round((target - line.at) * scale) - Math.round((was - line.at) * scale)
+            dispatch(['hl.dsp.window.resize({' + (line.vertical ? "x=" + step + ",y=0" : "x=0,y=" + step) + ',relative=true,window="address:' + line.address + '"})'])
             heldEdges[line.key] = target
         }
     }
     // While dividers are held: [{line, ratio, label}], and the lines as they were when they were taken.
     property var held: []
     property var heldLines: []
+    // The edge of the bar where it was taken, when it is pulled with them.
+    property real heldBar: -1
     property var heldEdges: ({})
     readonly property var gripLines: held.length ? heldLines : dividers
     function linesTake(lines) { heldLines = dividers; heldEdges = {}; for (const l of lines) heldEdges[l.key] = l.at; held = lines.map(l => ({line: l, ratio: (l.at - l.from) / l.size, label: ""})) }
@@ -2631,7 +2682,7 @@ ShellRoot {
                     start = {x: mouse.x, y: mouse.y, w: panel.width, bar: keys.includes("bar"), stack: keys.includes("stack")}
                     root.crossHeld = root.crossings; root.litLines = []
                     if (lines.length) root.linesTake(lines)
-                    if (start.bar) root.edgeTake()
+                    if (start.bar) { root.heldBar = panel.width; root.edgeTake() }
                     if (start.stack) root.stackTake()
                 }
                 onPositionChanged: mouse => {
@@ -2641,7 +2692,7 @@ ShellRoot {
                     if (start.bar) root.edgeTo(start.w + x)
                     if (start.stack) root.stackTo(-y)
                 }
-                function end() { start = null; root.linesEnd(); root.edgeEnd(); root.stackEnd(); root.crossHeld = null }
+                function end() { start = null; root.linesEnd(); root.edgeEnd(); root.stackEnd(); root.crossHeld = null; root.heldBar = -1 }
                 onReleased: end()
                 onCanceled: end()
             }
@@ -2650,6 +2701,7 @@ ShellRoot {
     PanelWindow {
         // The lines that are held and their fractions, click-through.
         id: guide
+        readonly property var lines: Logic.guides(root.held, root.heldBar < 0 ? null : {was: screen.x + root.heldBar, now: screen.x + panel.width}, root.heldLines)
         visible: root.held.length > 0
         screen: root.screenOf
         anchors { left: true; right: true; top: true; bottom: true }
@@ -2663,9 +2715,9 @@ ShellRoot {
             model: root.held.length
             delegate: Rectangle {
                 required property int index
-                readonly property var one: root.held[index] || null
-                readonly property var line: one ? one.line : {vertical: true, from: 0, size: 0, start: 0, length: 0}
-                readonly property real at: one ? line.from + one.ratio * line.size : 0
+                readonly property var one: guide.lines[index] || null
+                readonly property var line: one || {vertical: true, at: 0, start: 0, length: 0}
+                readonly property real at: line.at
                 color: one && one.label ? root.accent : "#d4d4d8"
                 x: (line.vertical ? at - 1 : line.start) - guide.screen.x; y: (line.vertical ? line.start : at - 1) - guide.screen.y
                 width: line.vertical ? 2 : line.length; height: line.vertical ? line.length : 2
@@ -2816,11 +2868,16 @@ ShellRoot {
     // Opened by its button or a right click, left as soon as something is chosen or the pointer is elsewhere for a while.
     property string options: ""
     onOptionsChanged: if (options) inSight.restart()
-    function placeOf(i) { return i.low ? "bar" : i.hover ? "float" : i.view === null ? "alone" : stacked(i) ? "below" : "beside" }
-    // The page it goes beside or below: the one on the screen. That one itself has none.
-    function hostOf(i) { const b = backItem(); return b && b.key !== i.key ? b : null }
+    // "left", "right", "up" or "down" for the page that has this side for itself, "" for one that shares its part with others.
+    function placeOf(i) {
+        if (i.low || i.hover || i.view === null) return i.low ? "bar" : i.hover ? "float" : "alone"
+        const side = Logic.sideOf(windows, i.view), w = Logic.sideHolder(windows, i.view)
+        return !side ? "" : w.address === i.address ? side : groupOf(i).length > 2 ? "" : {left: "right", up: "down"}[side]
+    }
+    // Those it is shown with, or would be: its group, otherwise what is on the screen. None for the page that is there alone.
+    function matesOf(i) { const b = i.view !== null && !i.low && !i.hover ? i : backItem(); return b ? groupOf(b).filter(o => o.key !== i.key) : [] }
     function otherSpaces(i) { return spaces.filter(s => s.id !== homeOf[i.key]) }
-    function optionsTall(i) { return options === i.key ? Px.at(58) + (flatRow(i) ? 0 : Px.at(22)) + (Px.at(28) + Px.gap) * (otherSpaces(i).length ? 2 : 1) : 0 }
+    function optionsTall(i) { return options === i.key ? rowHeight * ((flatRow(i) ? 3 : 5) + (otherSpaces(i).length ? 1 : 0)) : 0 }
     function putAt(i, where) {
         options = ""
         const now = placeOf(i), again = () => all.find(o => o.key === i.key)
@@ -2829,10 +2886,9 @@ ShellRoot {
         if (where === "bar") return lowPut(i)
         if (where === "alone") return now === "bar" ? lowEnd(i) : now === "float" ? floatBack(i) : (separate(i), dispatch([focusCall(i.address)]))
         if (now === "bar") lowEnd(i, () => putAt(again(), where))
-        else if (now === "float") floatBack(i, true, where === "below")
-        // Already together: they turn.
-        else if (now !== "alone") turn(i, where === "below")
-        else if (hostOf(i)) join(hostOf(i), i, where === "below")
+        else if (now === "float") floatBack(i, true, where)
+        else if (i.view !== null) settle(i, where, .5)
+        else settleBeside(matesOf(i)[0], i, where)
     }
     function askFor(i, what) {
         options = ""

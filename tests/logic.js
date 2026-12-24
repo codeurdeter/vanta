@@ -176,7 +176,7 @@ test('views and their width are remembered', () => {
   const clients=[{...foot('0x1',5,0,240),size:[600,800]},{...foot('0x2',5,1,840),size:[200,800]},{...foot('0x3',6,2,240),size:[800,800],floating:true}];
   const items=L.buildItems([],clients,{},[]), rows=plain(L.snapshot(items,{w0x1:'dev'},clients));
   assert.deepEqual(rows.map(r => [r.key,r.home,r.view,r.ratio]),[['w0x1','dev',5,.75],['w0x2','',5,undefined]]);
-  assert.deepEqual(plain(L.joins({a:rows[1],b:rows[0],c:{n:4}})),[{left:'b',right:'a',ratio:.75}]);
+  assert.deepEqual(plain(L.joins({a:rows[1],b:rows[0],c:{n:4}})),[{left:'b',right:'a',side:'left'},{holder:'b',side:'left',ratio:.75}]);
 });
 test('battery warnings come once for each step', () => {
   assert.deepEqual(plain(L.batteryStep(15,true,100)),{warned:15,step:15});
@@ -365,17 +365,54 @@ test('two columns filled from left to right, pages shown together in the same on
   assert.deepEqual(land([i('a'),i('x',5,'first'),i('y',5,'last'),i('b')],'b',300,10),[1,240,0]);
 });
 
-test('pages one above the other are known from their places, up to three', () => {
-  const w=(address,x,y,width,height,n)=>({...foot(address,5,n,x),at:[x,y],size:[width,height]}), a=w('0xa',240,0,1680,540,0), b=w('0xb',240,540,1680,540,1);
-  assert.equal(L.stacked([a,b],5),true); assert.equal(L.stacked([a],5),false); assert.equal(L.stacked([{...a,fullscreen:1},b],5),false);
-  assert.equal(L.stacked([w('0xa',240,0,840,1080,0),w('0xb',1080,0,840,1080,1)],5),false);
+test('one page has a side of the screen, the others share the rest', () => {
+  const w=(address,x,y,width,height,n)=>({...foot(address,5,n,x),at:[x,y],size:[width,height]}), a=w('0xa',240,0,1680,540,0), b=w('0xb',240,540,1680,540,1), on={5:true};
+  const side=l=>[L.sideOf(l,5),(L.sideHolder(l,5)||{}).address];
+  assert.deepEqual(side([a,b]),['up','0xa']); assert.deepEqual(side([a]),['',undefined]); assert.deepEqual(side([{...a,fullscreen:1},b]),['',undefined]);
+  assert.deepEqual(side([w('0xa',240,0,840,1080,0),w('0xb',1080,0,840,1080,1)]),['left','0xa']);
   assert.deepEqual(plain(L.dividers([a,b])),[{key:'main',vertical:false,at:540,from:0,size:1080,start:240,length:1680}]);
-  const three=[a,w('0xb',240,540,840,540,1),w('0xc',1080,540,840,540,2)], c=plain(L.columns(three)); assert.deepEqual([c.left.length,c.right.length,c.change,c.stacked,c.turn],[1,2,0,true,false]);
-  assert.deepEqual(plain(L.dividers(three)).map(l=>[l.key,l.vertical,l.at]),[['main',false,540],['0xb',true,1080]]);
-  assert.equal(L.columns(three.concat([w('0xd',1500,540,420,540,3)])).turn,true);
+  const up=[a,w('0xb',240,540,840,540,1),w('0xc',1080,540,840,540,2)], c=plain(L.columns(up)); assert.deepEqual([c.left.length,c.right.length,c.change,c.stacked,c.turn],[1,2,0,true,false]);
+  assert.deepEqual(plain(L.dividers(up)).map(l=>[l.key,l.vertical,l.at]),[['main',false,540],['0xb',true,1080]]);
+  assert.equal(L.columns(up.concat([w('0xd',1500,540,420,540,3)])).turn,true);
   assert.deepEqual(plain(L.exchanges([a,b],['0xb','0xa'])),[['0xa','0xb']]);
-  const rows=plain(L.snapshot(L.buildItems([],[{...a,size:[1680,810]},w('0xb',240,810,1680,270,1)],{},[]),{},[{...a,size:[1680,810]},w('0xb',240,810,1680,270,1)]));
-  assert.deepEqual(rows.map(r=>[r.stack,r.ratio]),[[true,.75],[true,undefined]]); assert.deepEqual(plain(L.joins({a:rows[0],b:rows[1]})),[{left:'a',right:'b',ratio:.75,stack:true}]);
+  // The two others: the compositor's first page is the second part, and its share is told the other way round.
+  const right=[w('0xa',240,0,840,540,0),w('0xb',240,540,840,540,1),w('0xx',1080,0,840,1080,2)], down=[w('0xa',240,0,840,540,0),w('0xb',1080,0,840,540,1),w('0xx',240,540,1680,540,2)];
+  assert.deepEqual(side(right),['right','0xx']); assert.deepEqual(side(down),['down','0xx']);
+  assert.deepEqual(plain(L.dividers(right,on)).map(l=>[l.key,l.vertical,l.at,!!l.flip]),[['main',true,1080,true],['0xa',false,540,false]]);
+  assert.deepEqual(plain(L.dividers(down,on)).map(l=>[l.key,l.vertical,l.at,!!l.flip]),[['main',false,540,true],['0xa',true,1080,false]]);
+  // Not turned, it is what is left of two columns: one page goes back to the right.
+  assert.deepEqual([L.columns(right,on).change,L.columns(right).change,L.columns(down,on).change],[0,-1,0]);
+});
+
+test('a page takes the side that was drawn', () => {
+  const w=(address,x,y,width,height,n)=>({...foot(address,5,n,x),at:[x,y],size:[width,height]}), one=[w('0xa',240,0,1680,1080,0)], give=(l,a,s,t)=>plain(L.giveSide(l,5,a,s,t));
+  assert.deepEqual(give(one,'0xx','left'),{way:'left',swaps:[['0xa','0xx']],list:['0xx','0xa']}); assert.deepEqual(give(one,'0xx','right'),{way:'left',swaps:[],list:['0xa','0xx']});
+  assert.deepEqual(give(one,'0xx','up').way,'up'); assert.deepEqual(give(one,'0xx','down'),{way:'up',swaps:[],list:['0xa','0xx']});
+  // Two pages one above the other keep their order whatever the side of the third one; the list is in the order of the screen.
+  const pile=[w('0xa',240,0,1680,540,0),w('0xb',240,540,1680,540,1)], after=(l,a,s)=>{const g=give(l,a,s),n=l.map(c=>c.address).concat(a);for(const [x,y] of g.swaps){const i=n.indexOf(x),j=n.indexOf(y);[n[i],n[j]]=[n[j],n[i]]}return [g.way,n.join(),g.list.join()]};
+  assert.deepEqual(['left','right','up','down'].map(s=>after(pile,'0xx',s)),[['left','0xx,0xa,0xb','0xx,0xa,0xb'],['right','0xx,0xa,0xb','0xa,0xx,0xb'],['up','0xx,0xa,0xb','0xx,0xa,0xb'],['down','0xx,0xa,0xb','0xa,0xb,0xx']]);
+  assert.deepEqual(plain(L.gathered(['p','a','b','q','x'],['x','a','b'],'x')),['p','x','a','b','q']); assert.deepEqual(plain(L.gathered(['x','p','a'],['a','x'],'x')),['p','a','x']);
+  // What is drawn is what happens: as many parts, one of them its own, the bar first.
+  assert.equal(L.sided('left',2),'0,0,.2,1= 0.2,0,0.4,1* 0.6,0,0.4,1'); assert.equal(L.sided('right',3),'0,0,.2,1= 0.6,0,0.4,1* 0.2,0,0.4,0.5 0.2,0.5,0.4,0.5');
+  assert.equal(L.sided('down',2),'0,0,.2,1= 0.2,0.5,0.8,0.5* 0.2,0,0.8,0.5'); assert.equal(L.sided('right',4).split(' ').filter(p=>p.endsWith('*')).join(),'0.6,0,0.4,0.5*');
+});
+
+test('the way of pages shown together comes back after a restart', () => {
+  const w=(address,x,y,width,height,n)=>({...foot(address,5,n,x),at:[x,y],size:[width,height]});
+  const kept=l=>{const r=plain(L.snapshot(L.buildItems([],l,{},[]),{},l));return [r,plain(L.joins(Object.fromEntries(r.map(o=>[o.key,o]))))]};
+  const [up,again]=kept([w('0xa',240,0,1680,810,0),w('0xb',240,810,1680,270,1)]); assert.deepEqual(up.map(r=>[r.side,r.ratio]),[['up',.75],['up',undefined]]);
+  assert.deepEqual(again,[{left:'w0xa',right:'w0xb',side:'up'},{holder:'w0xa',side:'up',ratio:.75}]);
+  const [,right]=kept([w('0xa',240,0,630,540,0),w('0xx',870,0,1050,1080,2),w('0xb',240,540,630,540,1)]); assert.deepEqual(right[2],{holder:'w0xx',side:'right',ratio:.375});
+  // Written by an earlier version.
+  assert.equal(plain(L.joins({a:{view:3,n:0,stack:true,ratio:.5},b:{view:3,n:1,stack:true}}))[1].side,'up');
+});
+
+test('a line that is held follows the ones it touches', () => {
+  const main={key:'main',vertical:true,at:1080,from:240,size:1680,start:0,length:1080}, side={key:'a',vertical:false,at:540,from:0,size:1080,start:1080,length:840};
+  assert.deepEqual(plain(L.guides([{line:main,ratio:.75,label:'3/4'},{line:side,ratio:.25,label:''}],null)),[{vertical:true,at:1500,start:0,length:1080,label:'3/4'},{vertical:false,at:270,start:1500,length:420,label:''}]);
+  assert.deepEqual(plain(L.guides([{line:{...side,start:240,length:840},ratio:.5,label:''}],{was:240,now:400})),[{vertical:false,at:540,start:400,length:680,label:''}]);
+  // The line beside keeps its share of what the bar leaves: half of 240..1920 is at 1080, half of 400..1920 at 1160.
+  assert.deepEqual(plain(L.guides([{line:{...side,start:240,length:840},ratio:.5,label:''}],{was:240,now:400},[main]))[0].length,760);
 });
 
 test('the page beside this one, or above and under it', () => {

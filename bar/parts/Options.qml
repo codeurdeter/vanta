@@ -1,19 +1,21 @@
 import QtQuick
 import "../logic.js" as Logic
 
-// What can be done with a tab, unfolded under it: first where it is seen, drawn and named, then the rest. Every choice
-// always has the same place; the ones that make no sense for this tab are only dim.
+// What can be done with a tab, unfolded under it. First the side of the screen it takes, with the pages that are there: each
+// drawing is what will be seen, its own page in white. Then the places it has for itself, and the rest. Every choice always
+// has the same place; the ones that make no sense for this tab are only dim.
 Column {
     id: options
-    // "alone", "beside", "below", "float" or "bar".
+    // "left", "right", "up", "down", "alone", "float" or "bar"; "" when it shares its part of the screen.
     property string place: "alone"
-    // Shown with others: how many they are, and whether it is the first.
-    property int together: 1
-    property bool first: false
-    // Otherwise the page on the screen, which it goes beside or below, and how many are there. None for that page itself.
-    property string host: ""
-    property int hosts: 0
-    readonly property bool many: together > 1 ? together > 3 : hosts > 2
+    // Titles of the pages it is shown with, or would be. None: it is the one on the screen.
+    property var mates: []
+    readonly property int count: mates.length + 1
+    readonly property string names: mates.length > 2 ? mates[0] + " and " + (mates.length - 1) + " others" : mates.join(" and ")
+    // The choice under the pointer.
+    property string aimed: ""
+    // Height of a row of the list: what unfolds is always a whole number of them.
+    property real line: 32
     property bool flat: false
     property bool pinned: false
     property bool tab: true
@@ -35,50 +37,64 @@ Column {
         Rectangle { visible: parent.on; anchors { left: parent.left; right: parent.right; bottom: parent.bottom } height: 2; color: "#ffffff" }
         Text { id: word; anchors { left: parent.left; right: parent.right; bottom: parent.bottom } height: 28; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; color: parent.ink; font.pixelSize: 12; elide: Text.ElideRight; textFormat: Text.PlainText }
     }
-    Cells {
-        width: parent.width
-        Repeater {
-            model: [["alone", "Alone"], ["beside", "Beside"], ["below", "Down"], ["float", "Float"], ["bar", "Bar"]]
-            delegate: Choice {
-                id: choice
-                required property var modelData
-                readonly property bool other: on && options.first
-                readonly property string shape: !other ? modelData[0] : modelData[0] === "beside" ? "left" : modelData[0] === "below" ? "above" : modelData[0]
-                implicitHeight: 58; word: modelData[1]; on: options.place === modelData[0]; enabled: !on && (modelData[0] !== "beside" && modelData[0] !== "below" || (options.together > 1 || options.hosts > 0) && !(options.many && modelData[0] === "below"))
-                onClicked: options.placed(modelData[0])
-                Item {
-                    x: Px.at((parent.width - 40) / 2); y: Px.at(8); width: 40; height: 25
-                    Repeater {
-                        model: Logic.drawn(Logic.shapes[choice.shape], 40, 25, 1)
-                        delegate: Rectangle {
-                            required property var modelData
-                            x: Px.at(modelData.x); y: Px.at(modelData.y); width: Px.at(modelData.w); height: Px.at(modelData.h)
-                            color: modelData.mine ? choice.ink : modelData.bar ? "#5c5c67" : "#41414a"
-                            // What floats is over the page: a dark line all around it.
-                            Rectangle { visible: modelData.mine && choice.shape === "float"; z: -1; anchors { fill: parent; margins: -1 } color: "#0b0b0e" }
-                        }
-                    }
+    component Place: Choice {
+        id: choice
+        property string to
+        readonly property bool side: ["left", "right", "up", "down"].includes(to)
+        on: options.place === to; enabled: !on && (!side || options.count > 1 && (options.count < 4 || to === "left" || to === "right"))
+        onContainsMouseChanged: if (containsMouse) options.aimed = to; else if (options.aimed === to) options.aimed = ""
+        onClicked: options.placed(to)
+        Item {
+            x: Px.at((parent.width - 40) / 2); y: Px.at((parent.height - 45) / 2); width: 40; height: 25
+            Repeater {
+                model: Logic.drawn(choice.side ? Logic.sided(choice.to, Math.max(2, options.count)) : Logic.shapes[choice.to], 40, 25, 1)
+                delegate: Rectangle {
+                    required property var modelData
+                    x: Px.at(modelData.x); y: Px.at(modelData.y); width: Px.at(modelData.w); height: Px.at(modelData.h)
+                    readonly property bool raised: choice.live || choice.on
+                    color: modelData.mine ? choice.ink : modelData.bar ? (raised ? "#7a7a85" : "#5c5c67") : raised ? "#5b5b66" : "#41414a"
+                    // What floats is over the page: a dark line all around it.
+                    Rectangle { visible: modelData.mine && choice.to === "float"; z: -1; anchors { fill: parent; margins: -1 } color: "#0b0b0e" }
                 }
             }
         }
     }
-    // What Beside and Below are about, said before the click. In a wide bar, on the line of the other choices.
+    // With whom, then what the choice under the pointer does, in words.
     component Said: Text {
         leftPadding: 12; rightPadding: 12; verticalAlignment: Text.AlignVCenter
-        text: options.together > 1 ? (options.many ? "Down: three pages at most" : "Beside, down: turns these " + options.together + " pages") : options.hosts > 0 ? (options.many ? "Beside: " : "Beside or down: ") + options.host : "Beside, down: from another tab"
-        elide: Text.ElideRight; textFormat: Text.PlainText; font.pixelSize: 12; color: "#8b8b94"
+        readonly property var words: ({left: "On the left of ", right: "On the right of ", up: "Above ", down: "Under "})
+        text: options.aimed === "alone" ? "The whole screen" : options.aimed === "float" ? "In front of everything" : options.aimed === "bar" ? "At the bottom of the bar"
+            : options.count < 2 ? "On the screen now: choose from another tab" : options.count > 3 && (options.aimed === "up" || options.aimed === "down") ? "Three pages at most" : (words[options.aimed] || "With ") + options.names
+        elide: Text.ElideRight; textFormat: Text.PlainText; font.pixelSize: 12; color: options.aimed ? "#ffffff" : "#8b8b94"
     }
-    Said { visible: !options.flat; width: parent.width; height: Px.at(22) }
+    Said { visible: !options.flat; width: parent.width; height: Px.at(24) }
     Cells {
-        width: parent.width
-        Said { property real share: 3; visible: options.flat; height: Px.at(28) }
+        visible: !options.flat; width: parent.width; height: options.line * 2 - Px.at(8)
+        Place { to: "left"; word: "Left" }
+        Place { to: "right"; word: "Right" }
+        Place { to: "up"; word: "Up" }
+        Place { to: "down"; word: "Down" }
+    }
+    Cells {
+        width: parent.width; height: options.flat ? options.line * 2 : options.line * 2 - Px.at(16)
+        Place { visible: options.flat; to: "left"; word: "Left" }
+        Place { visible: options.flat; to: "right"; word: "Right" }
+        Place { visible: options.flat; to: "up"; word: "Up" }
+        Place { visible: options.flat; to: "down"; word: "Down" }
+        Place { share: options.flat ? 1 : 2; to: "alone"; word: "Alone" }
+        Place { to: "float"; word: "Float" }
+        Place { to: "bar"; word: "Bar" }
+    }
+    Cells {
+        width: parent.width; height: options.line - Px.gap
+        Said { property real share: 3; visible: options.flat }
         Choice { word: options.pinned ? "Unpin" : "Pin"; onClicked: options.asked("pin") }
         Choice { word: "Duplicate"; enabled: options.tab; onClicked: options.asked("duplicate") }
         Choice { word: "Sleep"; enabled: options.sleepy; onClicked: options.asked("sleep") }
         Choice { word: "New space"; onClicked: options.asked("space") }
     }
     Cells {
-        visible: options.spaces.length > 0; width: parent.width
+        visible: options.spaces.length > 0; width: parent.width; height: options.line
         Repeater { model: options.spaces; delegate: Choice { required property var modelData; word: "To " + modelData.name; onClicked: options.moved(modelData.id) } }
     }
 }
