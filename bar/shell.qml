@@ -269,6 +269,7 @@ ShellRoot {
     Timer { id: spaceHold; interval: 400; onTriggered: root.refresh() }
     function follow() {
         const now = all.find(i => i.active)
+        if (filled && now && !now.low && !sizing && !blank && !fillHold.running) filled = cleared = false
         if (!now || starting || spaceHold.running || now.key === lastActive) return
         const gone = lastActive !== "" && !all.some(i => i.key === lastActive)
         lastActive = now.key
@@ -505,7 +506,7 @@ ShellRoot {
         page = ""; endEdit()
         // In the bar: it takes the place of the page that was shown there, and the keyboard goes to it.
         if (item.low) { if (!expanded) toggle(); lowKey = item.key; lowPlace(); if (valid(item.address)) { dispatch([focusCall(item.address)]); expect(item) } return }
-        gapAt = ""
+        filled = cleared = false; gapAt = ""
         if (spaces.length > 1 && homeOf[item.key] && homeOf[item.key] !== space) { space = homeOf[item.key]; spaceHold.restart() }
         blank = false
         // The compositor changes the view at once. Chrome is told only when its page changes, and
@@ -653,7 +654,7 @@ ShellRoot {
     // The screen follows the list: its pages from left to right, then from top to bottom.
     function arrange() {
         const c = Logic.columns(windows)
-        if (c.change || detaching || starting || held) return
+        if (c.change || detaching || starting || held.length) return
         const swaps = Logic.exchanges(windows, all.filter(i => i.view === c.view && i.address).map(i => i.address)), text = c.view + JSON.stringify(swaps)
         if (!swaps.length || text === gridTried) return
         gridTried = text; gridAgain.restart()
@@ -682,7 +683,7 @@ ShellRoot {
     // One comes in front, and leaves (without closing) as soon as something behind it is chosen.
     // Kept in front, it stays over every page. Put away, it waits in a hidden view.
     property string lastFloat: ""
-    readonly property var room: { const s = screenOf; return {x: s.x + panel.width, y: s.y, w: s.width - panel.width, h: s.height} }
+    readonly property var room: { const s = screenOf; return {x: s.x + panel.narrow, y: s.y, w: s.width - panel.narrow, h: s.height} }
     // Around a floating page: its frame, with a head. The page and its frame always stay on the screen: beside the bar by
     // themselves, over it when they are put there.
     readonly property int rimWide: 8
@@ -1572,13 +1573,63 @@ ShellRoot {
 
     // ---- System ------------------------------------------------------------------------
     property bool sizing: false
-    // Up to half of the screen.
-    readonly property real barMost: Math.max(240, Math.round((panel.screen ? panel.screen.width : 1280) / 2))
+    readonly property real screenWide: panel.screen ? panel.screen.width : 1280
+    // As wide as wanted while a page beside it keeps the 500 that Chrome needs. Pulled further than the middle of what is
+    // left, the bar takes the whole screen.
+    readonly property real barMost: Math.max(240, screenWide - 500)
+    // The whole screen: no page beside, no tab chosen in the list, only the stack of the bar. A tab that is opened, whoever
+    // opens it, brings the bar back to its width; so do its edge, the button and the key that folds it.
+    property bool filled: false
+    property string filledBack: ""
+    // Late news about the page that was left do not count.
+    Timer { id: fillHold; interval: 500; onTriggered: root.refresh() }
+    // The pages are left, or come back, once the edge is let go: a change of page would take the pointer away from it.
+    property bool cleared: false
+    function fill() {
+        if (filled) return
+        if (!cleared) { const now = backItem(); filledBack = now ? now.key : "" }
+        filled = true
+        // (it will come back as wide as it was, not as it became on the way)
+        if (sizing) barWidth = widthBefore
+        else settleFill()
+    }
+    function unfill() { if (!filled) return; filled = false; if (!sizing) settleFill() }
+    function settleFill() {
+        if (filled === cleared) return
+        cleared = filled
+        if (!filled) { const back = all.find(i => i.key === filledBack && !i.low) || lastItem(); if (back) open(back); return }
+        fillHold.restart(); page = ""; endEdit()
+        for (const f of floats) if (f.shown) putAway(f.address)
+        blank = true; dispatch(['hl.dsp.focus({workspace="emptynm"})'].concat(lowFront && valid(lowFront.address) ? [focusCall(lowFront.address)] : [])); refresh()
+    }
+    // Its edge, pulled by itself or with the lines that meet it.
+    property real edgeWanted: 0
+    property int widthBefore: 240
+    function edgeTake() { sizing = true; edgeWanted = panel.width; widthBefore = barWidth }
+    function edgeTo(w) { edgeWanted = w; if (!edgeRate.running) edgeRate.start() }
+    function edgeEnd() {
+        if (!sizing) return
+        edgeRate.stop(); if (Math.abs(edgeWanted - panel.width) > 1) sizeBar(edgeWanted)
+        sizing = false; settleFill(); setting("set_bar", {width: barWidth, compact: !expanded})
+    }
+    Timer { id: edgeRate; interval: 33; onTriggered: root.sizeBar(root.edgeWanted) }
+    // The line above the stack of the bar, in the same way. `by`: how much higher.
+    property var stackHeld: null
+    function stackTake() {
+        const s = spots[0]
+        if (!s) return
+        stackHeld = {own: s.h, least: lowLeast(lowFront), most: Math.max(0, list.height - Math.min(2, listLay.count) * rowHeight)}
+        lowPulled = true; lowSize(s.h)
+    }
+    function stackTo(by) { const h = stackHeld; if (h) lowSize(h.own + Px.at(Math.max(h.least - h.own, Math.min(h.most, by)))) }
+    function stackEnd() { if (!stackHeld) return; stackHeld = null; lowPulled = false; inSight.restart(); refresh() }
     function sizeBar(w) {
         if (expanded !== w >= 110) { page = ""; endEdit(); expanded = w >= 110 }
+        if (w > (barMost + screenWide) / 2) return fill()
+        if (filled) unfill()
         if (expanded) barWidth = Math.abs(w - 240) <= 12 ? 240 : Math.round(Math.max(180, Math.min(barMost, w)))
     }
-    function toggle() { expanded = !expanded; page = ""; endEdit(); setting("set_bar", {compact: !expanded}) }
+    function toggle() { if (filled) return unfill(); expanded = !expanded; page = ""; endEdit(); setting("set_bar", {compact: !expanded}) }
     function night(k) { kelvin = k; run(k === 6500 ? ["hyprctl","hyprsunset","identity"] : ["hyprctl","hyprsunset","temperature",String(k)]) }
     // Asks once more before the session stops.
     function power(action) { if (pendingPower === action) { pendingPower = ""; turnOff(action) } else pendingPower = action }
@@ -1711,8 +1762,12 @@ ShellRoot {
         // Between two blocks: one pixel, two only from a zoom of 200 % or on a very dense screen, and so on.
         Binding { target: Px; property: "gap"; value: { const mm = panel.screen ? panel.screen.physicalPixelDensity : 0; return Math.max(1, Math.floor(Px.dpr + .01), Math.min(4, Math.round(.16 * (mm > 1 ? mm * Px.dpr : 6)))) / Px.dpr } }
         anchors { left: true; top: true; bottom: true }
-        implicitWidth: root.expanded ? Math.min(Math.max(root.barWidth, root.lowNeed), root.barMost) : 32
-        exclusiveZone: implicitWidth
+        // (what is beside keeps its size under a bar that takes the whole screen)
+        readonly property real narrow: root.expanded ? Math.min(Math.max(root.barWidth, root.lowNeed), root.barMost) : 32
+        implicitWidth: root.filled ? root.screenWide : narrow
+        // (the pages beside it have moved, and nothing says so)
+        onNarrowChanged: settled.restart()
+        exclusiveZone: narrow
         // Its background leaves a hole where a page of the bar lies: seen and clicked through it.
         color: "transparent"
         mask: root.holes.length ? holed : null
@@ -1877,10 +1932,10 @@ ShellRoot {
             // in a wide bar, above it otherwise.
             Grid {
                 id: cells
-                readonly property int count: root.personal ? 5 : 4
+                readonly property int count: (root.personal ? 5 : 4)
                 function edge(i) { return Math.round(i * (Math.floor(head.width * Px.dpr) + Px.gap * Px.dpr) / count) / Px.dpr }
                 function cell(i) { return root.broad ? 42 : root.expanded ? cells.edge(i + 1) - cells.edge(i) - Px.gap : head.width }
-                columns: root.expanded ? count : 1; spacing: Px.gap
+                columns: root.expanded ? count + (root.filled ? 1 : 0) : 1; spacing: Px.gap
                 x: root.broad ? parent.width - width : 0
                 Tool { visible: root.personal; width: cells.cell(0); height: Px.at(36); size: 18; glyph: "terminal"; onClicked: root.terminal([]) }
                 Tool { width: cells.cell(cells.count - 4); height: Px.at(36); size: 20; glyph: "plus"; onClicked: { if (!root.expanded) { root.expanded = true; root.foldBack = true } root.newPage() } }
@@ -1888,6 +1943,8 @@ ShellRoot {
                 Tool { width: cells.cell(cells.count - 2); height: Px.at(36); size: 18; glyph: "arrow-left"; enabled: !!root.activeTab; onClicked: root.send("go_back", root.here) }
                 Tool { width: cells.cell(cells.count - 1); height: Px.at(36); size: 18; glyph: "arrow-right"; enabled: !!root.activeTab; onClicked: root.send("go_forward", root.here) }
                 Tool { visible: !root.expanded; width: cells.cell(0); height: Px.at(36); size: 18; glyph: "search"; onClicked: root.edit(true) }
+                // Where the pages went: they come back from there.
+                Tool { visible: root.filled; width: cells.cell(0); height: Px.at(36); size: 18; glyph: "chevrons-left"; onClicked: root.unfill() }
             }
 
             // Address, and everything that can be opened. While editing, the full address unfolds.
@@ -2240,19 +2297,13 @@ ShellRoot {
         Sash {
             id: pull
             readonly property var spot: root.spots[0] || null
-            property var start: null
+            property real start: 0
             visible: !!spot && spot.edge >= root.glueTop - 1 && root.page === "" && !root.choosing && !root.drag; z: 2
-            vertical: false; mark: 0; width: root.lowWide - 9; height: 14; y: spot ? spot.edge - 5 : 0
-            onPressed: mouse => {
-                start = {y: mapToItem(null, 0, mouse.y).y, own: spot.h, least: root.lowLeast(root.lowFront), most: Math.max(0, list.height - Math.min(2, root.listLay.count) * root.rowHeight)}
-                root.lowPulled = true; root.lowSize(spot.h)
-            }
-            onPositionChanged: mouse => {
-                if (!pressed || !start) return
-                root.lowSize(start.own + Px.at(Math.max(start.least - start.own, Math.min(start.most, start.y - mapToItem(null, 0, mouse.y).y))))
-            }
-            onReleased: { root.lowPulled = false; inSight.restart(); root.refresh() }
-            onCanceled: root.lowPulled = false
+            vertical: false; mark: 0; width: root.lowWide - 9; height: 14; y: spot ? spot.edge - 5 : 0; lit: root.litLines.includes("stack")
+            onPressed: mouse => { start = mapToItem(null, 0, mouse.y).y; root.stackTake() }
+            onPositionChanged: mouse => { if (pressed) root.stackTo(start - mapToItem(null, 0, mouse.y).y) }
+            onReleased: root.stackEnd()
+            onCanceled: root.stackEnd()
             onDoubleClicked: { root.lowSize(0); root.refresh() }
         }
         // Light and sound of a narrow bar, over the line of the actions, which does not move.
@@ -2437,19 +2488,18 @@ ShellRoot {
     component BarEdge: Sash {
         id: edge
         property real from: panel.width - width
-        property real wanted: 0
         property real grip: 0
-        onPressed: mouse => { root.sizing = true; wanted = panel.width; grip = panel.width - from - mouse.x }
-        onPositionChanged: mouse => { if (pressed) { wanted = from + mouse.x + grip; if (!edgeRate.running) edgeRate.start() } }
-        onReleased: { edgeRate.stop(); if (Math.abs(wanted - panel.width) > 1) root.sizeBar(wanted); root.sizing = false; root.setting("set_bar", {width: root.barWidth, compact: !root.expanded}) }
-        onCanceled: { edgeRate.stop(); root.sizing = false }
-        Timer { id: edgeRate; interval: 33; onTriggered: root.sizeBar(edge.wanted) }
+        lit: root.litLines.includes("bar")
+        onPressed: mouse => { root.edgeTake(); grip = panel.width - from - mouse.x }
+        onPositionChanged: mouse => { if (pressed) root.edgeTo(from + mouse.x + grip) }
+        onReleased: root.edgeEnd()
+        onCanceled: root.edgeEnd()
     }
     // The other half of this handle, over the first pixels of the page. It stays where it was taken until it is left.
     PanelWindow {
         id: rim
         property real held: -1
-        visible: panel.visible && !root.covered
+        visible: panel.visible && !root.covered && (!root.filled || held >= 0)
         screen: panel.screen
         anchors { left: true; top: true; bottom: true }
         margins.left: held >= 0 ? held : panel.width
@@ -2468,20 +2518,39 @@ ShellRoot {
         if (line.key === "main") dispatch(['hl.dsp.layout("mfact exact ' + ratio.toFixed(4) + '")'])
         else {
             // Relative steps from the last edge asked for, not from the last one read.
-            const target = Math.round(line.from + ratio * line.size)
-            dispatch(['hl.dsp.window.resize({' + (line.vertical ? "x=" + (target - heldEdge) + ",y=0" : "x=0,y=" + (target - heldEdge)) + ',relative=true,window="address:' + line.address + '"})'])
-            heldEdge = target
+            const target = Math.round(line.from + ratio * line.size), was = heldEdges[line.key]
+            dispatch(['hl.dsp.window.resize({' + (line.vertical ? "x=" + (target - was) + ",y=0" : "x=0,y=" + (target - was)) + ',relative=true,window="address:' + line.address + '"})'])
+            heldEdges[line.key] = target
         }
     }
-    // While a divider is held: {line, ratio, label}, and the lines as they were when it was taken.
-    property var held: null
+    // While dividers are held: [{line, ratio, label}], and the lines as they were when they were taken.
+    property var held: []
     property var heldLines: []
-    property int heldEdge: 0
-    readonly property var gripLines: held ? heldLines : dividers
+    property var heldEdges: ({})
+    readonly property var gripLines: held.length ? heldLines : dividers
+    function linesTake(lines) { heldLines = dividers; heldEdges = {}; for (const l of lines) heldEdges[l.key] = l.at; held = lines.map(l => ({line: l, ratio: (l.at - l.from) / l.size, label: ""})) }
+    function linesTo(x, y) {
+        const next = held.map(h => { const l = h.line, s = Logic.snap((l.at + (l.vertical ? x : y) - l.from) / l.size, l.size); return {line: l, ratio: s.ratio, label: s.label} })
+        const change = next.some((h, i) => h.ratio !== held[i].ratio)
+        held = next
+        if (change && !resizeRate.running) resizeRate.start()
+    }
+    function linesEnd() { if (!held.length) return; if (resizeRate.running) { resizeRate.stop(); for (const h of held) resizePane(h.line, h.ratio) } held = []; settled.restart() }
+    // Where lines meet, those of the bar too: all of them are pulled at once, each its own way.
+    readonly property var crossLines: {
+        const s = screenOf, out = dividers.slice()
+        if (!s || !panel.visible || covered || filled) return out
+        if (expanded) out.push({key: "bar", vertical: true, at: s.x + panel.width, start: s.y, length: s.height})
+        if (pull.visible && pull.spot) out.push({key: "stack", vertical: false, at: s.y + pull.spot.edge + 2, start: s.x, length: lowWide})
+        return out
+    }
+    readonly property var crossings: Logic.crossings(crossLines, 10).filter(c => !frames.some(w => Logic.within(w, c.x, c.y, 10, headTall + 2)))
+    property var crossHeld: null
+    property var litLines: []
     // The compositor does not announce resizes: read the result.
     Timer { id: settled; property int left: 0; interval: 80; repeat: true; onRunningChanged: if (running) left = 4; onTriggered: { root.readWindows(); if (--left <= 0) stop() } }
     // Resizing real windows is limited to about 30 steps per second.
-    Timer { id: resizeRate; interval: 33; onTriggered: if (root.held) root.resizePane(root.held.line, root.held.ratio) }
+    Timer { id: resizeRate; interval: 33; onTriggered: { for (const h of root.held) root.resizePane(h.line, h.ratio) } }
     Variants {
         model: [0, 1, 2, 3]
         PanelWindow {
@@ -2506,27 +2575,64 @@ ShellRoot {
             Sash {
                 anchors.fill: parent
                 vertical: grip.vertical
-                onPressed: { root.heldLines = root.dividers; root.heldEdge = grip.line.at; root.held = {line: grip.line, ratio: (grip.line.at - grip.line.from) / grip.line.size, label: ""} }
-                onPositionChanged: mouse => {
-                    if (!root.held) return
-                    const l = root.held.line, s = Logic.snap((l.at - 6 + (l.vertical ? mouse.x : mouse.y) - l.from) / l.size, l.size)
-                    const change = s.ratio !== root.held.ratio
-                    root.held = {line: l, ratio: s.ratio, label: s.label}
-                    if (change && !resizeRate.running) resizeRate.start()
-                }
-                onReleased: { if (root.held && resizeRate.running) { resizeRate.stop(); root.resizePane(root.held.line, root.held.ratio) } root.held = null ; settled.restart() }
-                onCanceled: root.held = null
+                lit: !!grip.line && root.litLines.includes(grip.line.key)
+                property real taken: 0
+                onPressed: mouse => { taken = grip.vertical ? mouse.x : mouse.y; root.linesTake([grip.line]) }
+                onPositionChanged: mouse => { if (pressed) root.linesTo(mouse.x - taken, mouse.y - taken) }
+                onReleased: root.linesEnd()
+                onCanceled: root.linesEnd()
                 // Double click: equal halves.
-                onDoubleClicked: { const l = grip.line; root.held = null; if (l && l.key === "main") root.resizePane(l, .5); settled.restart() }
+                onDoubleClicked: { const l = grip.line; root.held = []; if (l && l.key === "main") root.resizePane(l, .5); settled.restart() }
+            }
+        }
+    }
+    // The crossings, over the lines that meet there.
+    Variants {
+        model: [0, 1, 2, 3, 4, 5]
+        PanelWindow {
+            id: cross
+            required property int modelData
+            readonly property var spot: (root.crossHeld || root.crossings)[modelData] || null
+            visible: !!spot
+            screen: root.screenOf
+            anchors { left: true; top: true }
+            margins { left: spot ? spot.x - 11 - screen.x : 0; top: spot ? spot.y - 11 - screen.y : 0 }
+            implicitWidth: 22; implicitHeight: 22
+            exclusionMode: ExclusionMode.Ignore
+            color: "transparent"
+            WlrLayershell.layer: WlrLayer.Overlay
+            WlrLayershell.namespace: "vanta-divider"
+            WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+            MouseArea {
+                id: knot
+                property var start: null
+                anchors.fill: parent; hoverEnabled: true; preventStealing: true; cursorShape: Qt.SizeAllCursor
+                onContainsMouseChanged: root.litLines = containsMouse && cross.spot ? cross.spot.keys : []
+                onPressed: mouse => {
+                    const keys = cross.spot.keys, lines = root.dividers.filter(l => keys.includes(l.key))
+                    start = {x: mouse.x, y: mouse.y, w: panel.width, bar: keys.includes("bar"), stack: keys.includes("stack")}
+                    root.crossHeld = root.crossings; root.litLines = []
+                    if (lines.length) root.linesTake(lines)
+                    if (start.bar) root.edgeTake()
+                    if (start.stack) root.stackTake()
+                }
+                onPositionChanged: mouse => {
+                    if (!pressed || !start) return
+                    const x = mouse.x - start.x, y = mouse.y - start.y
+                    if (root.held.length) root.linesTo(x, y)
+                    if (start.bar) root.edgeTo(start.w + x)
+                    if (start.stack) root.stackTo(-y)
+                }
+                function end() { start = null; root.linesEnd(); root.edgeEnd(); root.stackEnd(); root.crossHeld = null }
+                onReleased: end()
+                onCanceled: end()
             }
         }
     }
     PanelWindow {
-        // The line under the pointer and its fraction, click-through.
+        // The lines that are held and their fractions, click-through.
         id: guide
-        readonly property var line: root.held ? root.held.line : null
-        readonly property real at: line ? line.from + root.held.ratio * line.size : 0
-        visible: !!line
+        visible: root.held.length > 0
         screen: root.screenOf
         anchors { left: true; right: true; top: true; bottom: true }
         exclusionMode: ExclusionMode.Ignore
@@ -2535,17 +2641,21 @@ ShellRoot {
         WlrLayershell.layer: WlrLayer.Top
         WlrLayershell.namespace: "vanta-guide"
         WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
-        Rectangle {
-            visible: !!guide.line
-            color: root.held && root.held.label ? root.accent : "#d4d4d8"
-            x: !guide.line ? 0 : guide.line.vertical ? guide.at - 1 - guide.screen.x : guide.line.start - guide.screen.x
-            y: !guide.line ? 0 : guide.line.vertical ? guide.line.start - guide.screen.y : guide.at - 1 - guide.screen.y
-            width: !guide.line || guide.line.vertical ? 2 : guide.line.length
-            height: !guide.line || !guide.line.vertical ? 2 : guide.line.length
-            Rectangle {
-                visible: !!root.held && root.held.label !== ""
-                anchors.centerIn: parent; width: 40; height: 24; color: root.accent
-                Text { anchors.centerIn: parent; text: root.held ? root.held.label : ""; color: "#0b0b0e"; font { pixelSize: 13; weight: Font.Bold } }
+        Repeater {
+            model: root.held.length
+            delegate: Rectangle {
+                required property int index
+                readonly property var one: root.held[index] || null
+                readonly property var line: one ? one.line : {vertical: true, from: 0, size: 0, start: 0, length: 0}
+                readonly property real at: one ? line.from + one.ratio * line.size : 0
+                color: one && one.label ? root.accent : "#d4d4d8"
+                x: (line.vertical ? at - 1 : line.start) - guide.screen.x; y: (line.vertical ? line.start : at - 1) - guide.screen.y
+                width: line.vertical ? 2 : line.length; height: line.vertical ? line.length : 2
+                Rectangle {
+                    visible: !!parent.one && parent.one.label !== ""
+                    anchors.centerIn: parent; width: 40; height: 24; color: root.accent
+                    Text { anchors.centerIn: parent; text: parent.parent.one ? parent.parent.one.label : ""; color: "#0b0b0e"; font { pixelSize: 13; weight: Font.Bold } }
+                }
             }
         }
     }

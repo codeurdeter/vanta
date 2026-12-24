@@ -332,6 +332,17 @@ function dividers(clients) {
     return lines
 }
 
+// Where lines meet, three or four areas around: [{x, y, keys}]. Lines that cross another one at nearly the same place are one crossing.
+function crossings(lines, reach) {
+    const out = [], along = (l, v) => v >= l.start - reach && v <= l.start + l.length + reach
+    for (const v of lines.filter(l => l.vertical)) for (const h of lines.filter(l => !l.vertical)) {
+        if (!along(v, h.at) || !along(h, v.at)) continue
+        const near = out.find(c => Math.abs(c.x - v.at) <= reach && Math.abs(c.y - h.at) <= reach)
+        if (near) { for (const k of [v.key, h.key]) if (!near.keys.includes(k)) near.keys.push(k) }
+        else out.push({x: v.at, y: h.at, keys: [v.key, h.key]})
+    }
+    return out
+}
 // Pull a divider to the obvious fractions when it comes within 22 px of one.
 function snap(ratio, size) {
     const value = Math.max(.1, Math.min(.9, ratio))

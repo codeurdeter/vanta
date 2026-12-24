@@ -7,6 +7,8 @@ MouseArea {
     id: sash
     property bool vertical: true
     property bool ready: false
+    // Also shown when the crossing it goes through is under the pointer.
+    property bool lit: false
     // From its middle to that line.
     property real mark: 0
     hoverEnabled: true
@@ -14,5 +16,5 @@ MouseArea {
     cursorShape: !ready && !pressed ? Qt.ArrowCursor : vertical ? Qt.SizeHorCursor : Qt.SizeVerCursor
     onContainsMouseChanged: { ready = false; containsMouse ? rest.restart() : rest.stop() }
     Timer { id: rest; interval: 120; onTriggered: sash.ready = true }
-    Rectangle { visible: sash.ready && !sash.pressed; anchors { centerIn: parent; horizontalCenterOffset: sash.vertical ? sash.mark : 0; verticalCenterOffset: sash.vertical ? 0 : sash.mark } width: sash.vertical ? 2 : parent.width; height: sash.vertical ? parent.height : 2; color: "#d4d4d8" }
+    Rectangle { visible: sash.lit || sash.ready && !sash.pressed; anchors { centerIn: parent; horizontalCenterOffset: sash.vertical ? sash.mark : 0; verticalCenterOffset: sash.vertical ? 0 : sash.mark } width: sash.vertical ? 2 : parent.width; height: sash.vertical ? parent.height : 2; color: "#d4d4d8" }
 }

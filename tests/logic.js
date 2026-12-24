@@ -394,3 +394,13 @@ test('the pages of the bar are a stack of rows with one page under them', () => 
   // What a row unfolds stays under it.
   assert.equal(of([i('a'),i('b')],false,100,i=>i.key==='a'?40:0).rows.b.y,78);
 });
+
+test('lines that meet are pulled together', () => {
+  const v=(key,at,start,length)=>({key,vertical:true,at,start,length}), h=(key,at,start,length)=>({key,vertical:false,at,start,length}), of=(...l)=>plain(L.crossings(l,10));
+  // Four pages: the two lines across meet the one down at the same place, or a little apart.
+  assert.deepEqual(of(v('main',1080,0,1080),h('l',540,240,840),h('r',540,1080,840)),[{x:1080,y:540,keys:['main','l','r']}]);
+  assert.deepEqual(of(v('main',1080,0,1080),h('l',300,240,840),h('r',700,1080,840)).map(c=>c.keys),[['main','l'],['main','r']]);
+  // The edge of the bar meets the line above its stack, and that of the pages beside it.
+  assert.deepEqual(of(v('bar',480,0,1080),v('main',1080,0,1080),h('l',544,480,600),h('stack',540,0,479)).map(c=>c.keys),[['bar','l','stack'],['main','l']]);
+  assert.deepEqual(of(v('bar',240,0,1080),v('main',1080,0,1080)),[]);
+});
