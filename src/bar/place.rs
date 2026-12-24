@@ -592,7 +592,7 @@ impl Bar {
         }
     }
     /// Moving and resizing: the pointer is read from the compositor, so that the page follows it exactly.
-    fn pointer(&mut self, done: impl FnOnce(&mut Bar, f64, f64) + 'static) {
+    pub fn pointer(&mut self, done: impl FnOnce(&mut Bar, f64, f64) + 'static) {
         self.hypr.ask("cursorpos", |b, text| {
             let p: Vec<f64> = text.split(',').filter_map(|n| n.trim().parse().ok()).collect();
             if let [x, y] = p[..] { done(b, x, y) }
@@ -1374,7 +1374,13 @@ impl Bar {
             return;
         }
         if !to.is_empty() {
-            return if to == self.space { self.refresh() } else { self.move_to_space(&item, &to) };
+            if to == self.space {
+                return self.refresh();
+            }
+            // Sent away: what was on the screen comes back.
+            if let Some(b) = self.over.before.take() { self.open(&b) }
+            if let Some(i) = self.find(&item.key) { self.move_to_space(&i, &to) }
+            return;
         }
         if let Some(t) = target {
             if t.gap() {

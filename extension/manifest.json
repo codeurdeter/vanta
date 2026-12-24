@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Vanta Tab Bridge",
-  "version": "3.10.0",
+  "version": "3.11.0",
   "permissions": [
     "tabs",
     "alarms",
@@ -9,6 +9,8 @@
     "favicon",
     "background",
     "scripting",
+    "downloads",
+    "downloads.ui",
     "storage"
   ],
   "host_permissions": [

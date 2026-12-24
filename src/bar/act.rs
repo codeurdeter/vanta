@@ -796,6 +796,7 @@ impl Bar {
                 if now() - self.held_since < 300.0 { self.open_or_leave() }
             }
             ("floatmove" | "floatsize", false) => self.grab_end(),
+            ("click", false) => if std::mem::take(&mut self.over.quick) { self.release(1) },
             (_, false) => {}
             ("open", _) => self.open_or_leave(),
             ("tab", _) => self.tab_step(1),
@@ -820,7 +821,10 @@ impl Bar {
             ("bar", _) => self.toggle(),
             ("night", _) => self.night_toggle(),
             ("undo", _) => self.undo_close(),
-            ("click", _) => self.clicked(),
+            ("click", _) => {
+                self.over.clicked = now();
+                self.clicked()
+            }
             ("louder", _) => self.nudge_sound(true),
             ("quieter", _) => self.nudge_sound(false),
             ("brighter", _) => self.nudge_light(true),
@@ -888,6 +892,7 @@ impl Bar {
             T::PushSoon => self.push_out(),
             T::Strays => self.strays(),
             T::Grab => self.grab_tick(),
+            T::Follow => self.follow_far(),
             T::LowSoon => self.low_place(),
             T::LowWatch => {
                 self.read_windows();

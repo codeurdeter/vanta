@@ -829,7 +829,17 @@ impl Bar {
     }
     fn row_pull(&mut self, i: &Item, p: Pull) {
         match p {
-            Pull::Down(x, y) => self.over.start = (x, y),
+            Pull::Down(x, y) => {
+                self.over.start = (x, y);
+                // A page opens as soon as the button is down, like the tabs of Chrome. The other rows wait until it is up: what they
+                // do moves the rows.
+                let quick = i.free() && !i.gap() && !i.active && !self.filled && now() - self.over.clicked < 200.0;
+                self.over.before = if quick { self.current().filter(|c| c.key != i.key && c.free()) } else { None };
+                if self.over.before.is_some() {
+                    (self.over.quick, self.over.far) = (true, false);
+                    self.open(i)
+                }
+            }
             Pull::Move(x, y) => {
                 if i.gap() {
                     return;
@@ -847,9 +857,14 @@ impl Bar {
                 let r = g.spaces;
                 let over = if r.h > 0 && r.has(x, y) { self.spaces.get(((x - r.x as f64) / r.w as f64 * self.spaces.len() as f64) as usize).map(|s| s.id.clone()) } else { None };
                 let at = (x - g.list.x as f64, y - g.list.y as f64);
-                self.drag_move(at.0, at.1, over.unwrap_or_default())
+                self.drag_move(at.0, at.1, over.unwrap_or_default());
+                // Taken out over the screen: the page of before comes back, this one will be put on it or beside it.
+                if self.drag_out.is_some() {
+                    if let Some(b) = self.over.before.take() { self.open(&b) }
+                }
             }
             Pull::Up if self.drag.is_some() => self.drag_end(),
+            Pull::Up if self.over.before.take().is_some() => {}
             Pull::Up if self.over.inside => if i.hover && i.active { let a = i.address.clone(); if valid(&a) { self.put_away(&a) } } else { self.open(i) },
             _ => {}
         }

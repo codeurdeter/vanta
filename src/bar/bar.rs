@@ -15,7 +15,7 @@ pub enum T {
     InSight, Propose, FileWait, AskedEnd, TypeLater, SpaceHold, WalkEnd, OldPins, ClosedEnd, UndoEnd, Remember, StartEnd, Reopen, Calm, Pairing,
     OpeningEnd, FlashEnd, Reloading, DetachEnd, GridAgain, FloatHold, PushAgain, PushSoon, Strays, Grab, LowSoon, LowWatch, LowRead,
     LowHold, Hold, EdgeScroll, SoundNext, Tuck, Stepping, NumbersEnd, FillHold, RoomSoon, EdgeRate, ClosingEnd, ChromeStart, LastMinute, Titles,
-    Read, Heart, Status, Settled, ResizeRate, Taken, Levels, OptionsEnd, SashRest, Tick, DeckTick, NoteLife(u32), ZoomRest, Filling, PanelTick, Ages, DateRest, Warm(u8),
+    Read, Heart, Status, Settled, ResizeRate, Taken, Levels, OptionsEnd, SashRest, Tick, DeckTick, NoteLife(u32), ZoomRest, Filling, PanelTick, Ages, DateRest, Warm(u8), Follow,
 }
 pub type Done = Box<dyn FnOnce(&mut Bar, String)>;
 pub type Then = Box<dyn FnOnce(&mut Bar)>;
@@ -294,6 +294,14 @@ pub struct Hover {
     pub value: Option<f64>,
     pub wide: f64,
     pub last_click: Option<(super::ui::Name, f64)>,
+    /// The page that was there before the press on a row opened another one.
+    pub before: Option<Item>,
+    /// That press is still going on. The compositor takes the button away from the bar when it changes the view, and says at once that
+    /// it is up: the shortcut "click" tells when it really is.
+    pub quick: bool,
+    /// When that shortcut was last heard, and whether the pointer has left the bar since the press.
+    pub clicked: f64,
+    pub far: bool,
     /// It rests on a line that can be pulled.
     pub sash: bool,
     pub rim: f64,

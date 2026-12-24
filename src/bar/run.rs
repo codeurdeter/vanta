@@ -358,15 +358,18 @@ impl Bar {
         match e {
             Event::Draw => {}
             Event::Move { on, x, y } => {
-                self.over.at = self.dots(on, x, y);
-                self.over.on = Some(on);
-                self.point();
-                if let Some(Act::Pull(f) | Act::Both(f, _)) = self.over.held.as_ref().filter(|_| self.over.button == 1).map(|h| h.act.clone()) {
-                    let (x, y) = self.over.at;
-                    f(self, Pull::Move(x, y))
+                if self.over.quick && self.over.held_on != Some(on) {
+                    return;
                 }
+                self.over.far = false;
+                self.moved(on, x, y)
             }
             Event::Leave(on) => {
+                if self.over.quick && self.over.held_on == Some(on) {
+                    self.over.far = true;
+                    self.clock.restart(T::Follow, 1);
+                    return;
+                }
                 if self.over.on == Some(on) {
                     self.over.on = None
                 }
@@ -376,7 +379,7 @@ impl Bar {
                 self.over.at = self.dots(on, x, y);
                 self.over.on = Some(on);
                 self.point();
-                if down { self.press(button) } else { self.release(button) }
+                if down { self.press(button) } else if !self.over.quick { self.release(button) }
             }
             Event::Wheel { on, up, by } => {
                 self.over.on = Some(on);
@@ -397,6 +400,26 @@ impl Bar {
             Event::Screens => self.give_room(),
             Event::Gone => self.gone = true,
         }
+    }
+    fn moved(&mut self, on: Id, x: f64, y: f64) {
+        self.over.at = self.dots(on, x, y);
+        self.over.on = Some(on);
+        self.point();
+        if let Some(Act::Pull(f) | Act::Both(f, _)) = self.over.held.as_ref().filter(|_| self.over.button == 1).map(|h| h.act.clone()) {
+            let (x, y) = self.over.at;
+            f(self, Pull::Move(x, y))
+        }
+    }
+    /// A row was taken out of the bar after its page was opened: the pointer is read from the compositor, which gives it to the pages.
+    pub fn follow_far(&mut self) {
+        if !self.over.quick || !self.over.far {
+            return;
+        }
+        self.clock.restart(T::Follow, 8);
+        self.pointer(|b, x, y| if b.over.quick && b.over.far {
+            let s = b.screen();
+            b.moved(BAR, x - s.x, y - s.y)
+        })
     }
     fn dots(&self, on: Id, x: f64, y: f64) -> (f64, f64) {
         let s = self.wl.inner.size(on).map_or(self.geo.scale, |s| s.1);
@@ -479,6 +502,10 @@ impl Bar {
                 self.point()
             }
         }
+        if std::mem::take(&mut self.over.quick) {
+            self.over.held = None;
+            self.cancel_drag()
+        }
         if self.over.held.is_some() {
             return;
         }
@@ -498,7 +525,7 @@ impl Bar {
             }
         }
     }
-    fn release(&mut self, button: u8) {
+    pub fn release(&mut self, button: u8) {
         if self.over.held.is_some() && self.over.button != button {
             return;
         }

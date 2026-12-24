@@ -296,5 +296,7 @@ if(typeof module!=='undefined' && module.exports) {
   // A new version waits for a moment without work, which never comes here: it takes over at once.
   chrome.runtime.onUpdateAvailable.addListener(()=>chrome.runtime.reload());
   chrome.alarms.create('vanta',{periodInMinutes:0.5});
+  // "Download started. To see it, exit full screen": Chrome shows its downloads only in the strip that is hidden here.
+  chrome.downloads?.setUiOptions?.({enabled:false}).catch(()=>{});
   chrome.alarms.onAlarm.addListener(loop); chrome.runtime.onStartup.addListener(loop); chrome.runtime.onInstalled.addListener(loop); loop();
 }
