@@ -2146,10 +2146,10 @@ ShellRoot {
                         visible: root.expanded
                         height: row.tall
                         anchors { right: parent.right; top: parent.top }
-                        Glyph { visible: !row.vacant && !row.modelData.born && (row.asked || row.over && !row.modelData.locked && !root.drag); width: 30; height: parent.height; size: row.asked ? 14 : 16; idle: "#b4b4bc"; glyph: row.asked ? "chevron-up" : "ellipsis"; onClicked: root.options = row.asked ? "" : row.modelData.key }
-                        // What it plays: unfolds the controls under the row.
-                        // One sign of sound at a time: once the controls are open, theirs, and here an arrow to fold them.
-                        Glyph { visible: root.personal && !row.vacant && (!!row.sounding || row.modelData.deck); width: 30; height: parent.height; size: row.parts ? 14 : 16; idle: row.over || row.modelData.active ? "#b4b4bc" : "#6b6b75"; glyph: row.parts ? "chevron-up" : row.modelData.muted || row.modelData.sound && row.modelData.sound.muted ? "volume-x" : "volume-2"; onClicked: root.deck(row.modelData) }
+                        // From the right: the cross, the arrow, the sound. The first two are always there, the sound when there is some.
+                        Glyph { visible: root.personal && !row.vacant && (!!row.sounding || row.modelData.deck); width: 30; height: parent.height; size: 16; idle: row.parts ? "#ffffff" : row.over || row.modelData.active ? "#b4b4bc" : "#6b6b75"; glyph: row.modelData.muted || row.modelData.sound && row.modelData.sound.muted ? "volume-x" : "volume-2"; onClicked: root.deck(row.modelData) }
+                        // It points where the choices unfold: down in the list, up in the stack of the bar, which grows from the bottom.
+                        Glyph { visible: !row.vacant && !row.modelData.born && (row.asked || !row.modelData.locked); width: 30; height: parent.height; size: 16; idle: row.asked ? "#ffffff" : row.over ? "#c4c4cc" : "#55555e"; glyph: row.asked === !!row.modelData.low ? "chevron-down" : "chevron-up"; onClicked: root.options = row.asked ? "" : row.modelData.key }
                         // Without pictures the number takes the place of the cross.
                         Text { visible: !root.pictured && root.numbers && row.modelData.place < 9 && !row.vacant; width: 32; height: parent.height; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; text: row.modelData.place + 1; color: "#ffffff"; font { pixelSize: 14; weight: Font.Bold } }
                         Glyph { visible: !row.modelData.locked && (!row.vacant || row.over) && !(root.numbers && !root.pictured && row.modelData.place < 9); width: 32; height: parent.height; size: 16; idle: row.over ? "#c4c4cc" : "#55555e"; glyph: "x"; onClicked: root.close(row.modelData) }
