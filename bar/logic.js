@@ -238,7 +238,11 @@ function buildItems(tabs, clients, map, order) {
 // The four places a page can have, drawn: the parts of the screen as "x,y,w,h" from 0 to 1, its own one with a star.
 // The bar is one of these parts, always at the top left: a page can go under it as well as beside another one.
 // The places a page can have, as in the small maps of the list. The bar is only drawn where it matters.
-var shapes = {alone: "0,0,1,1*", beside: "0,0,.5,1 .5,0,.5,1*", left: "0,0,.5,1* .5,0,.5,1", below: "0,0,1,.5 0,.5,1,.5*", above: "0,0,1,.5* 0,.5,1,.5", float: "0,0,1,1 .22,.24,.56,.52*", bar: "0,0,.28,.5 .28,0,.72,1 0,.5,.28,.5*"}
+// The bar is in every drawing, always as wide ("="): one sees what is left for the pages.
+var shapes = {
+    alone: "0,0,.2,1= .2,0,.8,1*", beside: "0,0,.2,1= .2,0,.4,1 .6,0,.4,1*", left: "0,0,.2,1= .2,0,.4,1* .6,0,.4,1", below: "0,0,.2,1= .2,0,.8,.5 .2,.5,.8,.5*", above: "0,0,.2,1= .2,0,.8,.5* .2,.5,.8,.5",
+    float: "0,0,.2,1= .2,0,.8,1 .36,.22,.48,.56*", bar: "0,0,.2,.4= .2,0,.8,1 0,.4,.2,.6*"
+}
 // Where a row is on the screen, drawn the same way, for a page shown together with others, one that floats and the one
 // at the bottom of the bar. Nothing for the rest.
 // low: the pages shown in the bar, from top to bottom.
@@ -251,14 +255,14 @@ function sketch(item, clients) {
     const x = Math.min.apply(null, panes.map(c => c.at[0])), y = Math.min.apply(null, panes.map(c => c.at[1]))
     const w = Math.max.apply(null, panes.map(c => c.at[0] + c.size[0])) - x, h = Math.max.apply(null, panes.map(c => c.at[1] + c.size[1])) - y
     const part = v => String(Math.round(v * 50) / 50)
-    return panes.sort((a, b) => a.at[0] - b.at[0] || a.at[1] - b.at[1]).map(c => [(c.at[0] - x) / w, (c.at[1] - y) / h, c.size[0] / w, c.size[1] / h].map(part).join() + (c.address === item.address ? "*" : "")).join(" ")
+    return "0,0,.2,1= " + panes.sort((a, b) => a.at[0] - b.at[0] || a.at[1] - b.at[1]).map(c => [.2 + (c.at[0] - x) / w * .8, (c.at[1] - y) / h, c.size[0] / w * .8, c.size[1] / h].map(part).join() + (c.address === item.address ? "*" : "")).join(" ")
 }
 // The same in whole points of a map of `w` by `h`, with `gap` between the parts.
 function drawn(text, w, h, gap) {
     return text.split(" ").filter(Boolean).map(t => {
-        const mine = t.endsWith("*"), v = t.replace("*", "").split(",").map(Number)
+        const mine = t.endsWith("*"), v = t.replace(/[*=]/, "").split(",").map(Number)
         const x = Math.round(v[0] * (w + gap)), y = Math.round(v[1] * (h + gap))
-        return {mine: mine, x: x, y: y, w: Math.max(1, Math.round((v[0] + v[2]) * (w + gap)) - gap - x), h: Math.max(1, Math.round((v[1] + v[3]) * (h + gap)) - gap - y)}
+        return {mine: mine, bar: t.endsWith("="), x: x, y: y, w: Math.max(1, Math.round((v[0] + v[2]) * (w + gap)) - gap - x), h: Math.max(1, Math.round((v[1] + v[3]) * (h + gap)) - gap - y)}
     })
 }
 

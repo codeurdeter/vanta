@@ -283,10 +283,12 @@ test('the whole name of a command comes before a search', () => {
 });
 test('a small map tells where each page is', () => {
   const at=(a,x,y,w,h)=>({...foot(a,5,1,x),at:[x,y],size:[w,h]}), four=[at('0xa',240,0,840,540),at('0xb',240,540,840,540),at('0xc',1080,0,840,540),at('0xd',1080,540,840,540)];
-  assert.equal(L.sketch({address:'0xb',view:5},four),'0,0,0.5,0.5 0,0.5,0.5,0.5* 0.5,0,0.5,0.5 0.5,0.5,0.5,0.5');
+  assert.equal(L.sketch({address:'0xb',view:5},four),'0,0,.2,1= 0.2,0,0.4,0.5 0.2,0.5,0.4,0.5* 0.6,0,0.4,0.5 0.6,0.5,0.4,0.5');
   assert.equal(L.sketch({address:'0xb',view:null},four),''); assert.equal(L.sketch({low:1},four),''); assert.ok(L.sketch({hover:true},four).endsWith('*'));
-  const map=plain(L.drawn(L.sketch({address:'0xb',view:5},four),21,13,1));
-  assert.deepEqual(map.map(m=>[m.mine,m.x,m.y,m.w,m.h]),[[false,0,0,10,6],[true,0,7,10,6],[false,11,0,10,6],[false,11,7,10,6]]);
+  const map=plain(L.drawn(L.sketch({address:'0xb',view:5},four),29,13,1));
+  // The bar on the left, always as wide, then the pages.
+  assert.deepEqual(map.map(m=>[m.bar,m.mine,m.x,m.y,m.w,m.h]),[[true,false,0,0,5,13],[false,false,6,0,11,6],[false,true,6,7,11,6],[false,false,18,0,11,6],[false,false,18,7,11,6]]);
+  for (const k in L.shapes) { const d=plain(L.drawn(L.shapes[k],40,25,1)); assert.deepEqual([d[0].bar,d[0].x,d[0].w],[true,0,7]); assert.equal(d.filter(m=>m.mine).length,1); }
   // Two columns from four pages on, one page alone on the left before.
   const cols=l=>{const c=plain(L.columns(l.map((w,i)=>({...w,focusHistoryID:i}))));return [c.left.length,c.right.length,c.change];};
   assert.deepEqual(cols(four),[2,2,0]);

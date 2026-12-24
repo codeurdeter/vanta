@@ -2083,7 +2083,7 @@ ShellRoot {
                             delegate: Rectangle {
                                 required property var modelData
                                 x: Px.at(7 + modelData.x); y: Px.at((map.height - 18) / 2 + modelData.y); width: Px.at(modelData.w); height: Px.at(modelData.h)
-                                color: !modelData.mine ? "#44444d" : map.containsMouse || row.modelData.shown ? "#ffffff" : "#8b8b94"
+                                color: modelData.bar ? "#5c5c67" : !modelData.mine ? "#41414a" : map.containsMouse || row.modelData.shown ? "#ffffff" : "#8b8b94"
                                 Rectangle { visible: modelData.mine && row.modelData.hover; z: -1; anchors { fill: parent; margins: -Px.gap } color: "#151519" }
                             }
                         }

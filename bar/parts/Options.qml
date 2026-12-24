@@ -28,8 +28,11 @@ Column {
         property alias word: word.text
         property bool on: false
         implicitHeight: 28; hoverEnabled: true
-        readonly property color ink: !enabled ? "#3a3a42" : on || containsMouse ? "#ffffff" : "#8b8b94"
-        Rectangle { anchors.fill: parent; color: Qt.rgba(1, 1, 1, parent.pressed ? .14 : parent.containsMouse ? .07 : 0) }
+        // The one it has now is not a choice: bright, with a line under it, and nothing happens under the pointer.
+        readonly property bool live: containsMouse && !on
+        readonly property color ink: on ? "#ffffff" : !enabled ? "#3a3a42" : live ? "#ffffff" : "#8b8b94"
+        Rectangle { anchors.fill: parent; color: Qt.rgba(1, 1, 1, parent.on ? .06 : !parent.live ? 0 : parent.pressed ? .14 : .07) }
+        Rectangle { visible: parent.on; anchors { left: parent.left; right: parent.right; bottom: parent.bottom } height: 2; color: "#ffffff" }
         Text { id: word; anchors { left: parent.left; right: parent.right; bottom: parent.bottom } height: 28; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; color: parent.ink; font.pixelSize: 12; elide: Text.ElideRight; textFormat: Text.PlainText }
     }
     Cells {
@@ -41,7 +44,7 @@ Column {
                 required property var modelData
                 readonly property bool other: on && options.first
                 readonly property string shape: !other ? modelData[0] : modelData[0] === "beside" ? "left" : modelData[0] === "below" ? "above" : modelData[0]
-                implicitHeight: 58; word: other && modelData[0] === "below" ? "Above" : modelData[1]; on: options.place === modelData[0]; enabled: modelData[0] !== "beside" && modelData[0] !== "below" || (options.together > 1 || options.hosts > 0) && !(options.many && modelData[0] === "below")
+                implicitHeight: 58; word: other && modelData[0] === "below" ? "Above" : modelData[1]; on: options.place === modelData[0]; enabled: !on && (modelData[0] !== "beside" && modelData[0] !== "below" || (options.together > 1 || options.hosts > 0) && !(options.many && modelData[0] === "below"))
                 onClicked: options.placed(modelData[0])
                 Item {
                     x: Px.at((parent.width - 40) / 2); y: Px.at(8); width: 40; height: 25
@@ -50,7 +53,9 @@ Column {
                         delegate: Rectangle {
                             required property var modelData
                             x: Px.at(modelData.x); y: Px.at(modelData.y); width: Px.at(modelData.w); height: Px.at(modelData.h)
-                            color: modelData.mine ? choice.ink : "#3a3a42"
+                            color: modelData.mine ? choice.ink : modelData.bar ? "#5c5c67" : "#41414a"
+                            // What floats is over the page: a dark line all around it.
+                            Rectangle { visible: modelData.mine && choice.shape === "float"; z: -1; anchors { fill: parent; margins: -1 } color: "#0b0b0e" }
                         }
                     }
                 }
