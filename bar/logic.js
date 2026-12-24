@@ -544,6 +544,7 @@ function snapshot(items, homes, clients) {
         if (i.kind === "tab") r.url = i.url; else r.app = i.app
         if (i.locked) r.pin = true
         if (i.low) r.low = i.low
+        if (i.lowWide) r.lowWide = i.lowWide
         if (i.deck) r.deck = true
         const own = byAddress[i.address]
         if (i.hover && own) { r.hover = own.at.concat(own.size); if (i.kept) r.kept = true }

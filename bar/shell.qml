@@ -194,7 +194,7 @@ ShellRoot {
         // In the bar: after all the others, with their pages.
         next = next.filter(i => !lows[i.key]).concat(next.filter(i => lows[i.key])); order = next.map(i => i.key)
         // Pinned: an ordinary row that cannot be closed.
-        for (const i of next) { i.locked = !!locked[i.key] || !!(placed[i.key] && placed[i.key].pin); i.low = lows[i.key] ? Math.max(1, Math.round(lows[i.key].height)) : 0; i.deck = !!decks[i.key] }
+        for (const i of next) { i.locked = !!locked[i.key] || !!(placed[i.key] && placed[i.key].pin); i.low = lows[i.key] ? Math.max(1, Math.round(lows[i.key].height)) : 0; i.lowWide = i.low > 1 ? lows[i.key].wide || 0 : 0; i.deck = !!decks[i.key] }
         // (a page that comes back has no address at first: it is recognised a moment later)
         const homes = {}, seen = {}
         for (const i of next) { homes[i.key] = home(placed[i.key] && known[i.key] === undefined ? placed[i.key].home : homeOf[i.key]); if ((!starting || placed[i.key]) && !(waiting.length && i.kind === "tab" && !i.url)) seen[i.key] = true }
@@ -451,7 +451,7 @@ ShellRoot {
             if (!root.online && root.waiting.some(r => r.kind === "tab") && interval !== 6000) { restart(); return }
             root.pairs = Logic.joins(root.placed)
             root.refloat = Object.keys(root.placed).filter(k => root.placed[k].hover).map(k => ({key: k, box: root.placed[k].hover, kept: !!root.placed[k].kept}))
-            root.relow = Object.keys(root.placed).filter(k => root.placed[k].low).slice(0, root.lowLimit).map(k => ({key: k, height: root.placed[k].low}))
+            root.relow = Object.keys(root.placed).filter(k => root.placed[k].low).slice(0, root.lowLimit).map(k => ({key: k, height: root.placed[k].low, wide: root.placed[k].lowWide || 0}))
             const last = Object.keys(root.placed).find(k => root.placed[k].key === root.wanted)
             root.wanted = last || ""
             const lost = root.waiting.filter(r => (r.pin || r.low) && r.kind === "tab")
@@ -478,7 +478,7 @@ ShellRoot {
                 root.refloat = root.refloat.slice(1)
                 if (page && !page.hover) { root.floatOut(page, null, f.box, f.kept); return restart() }
             }
-            while (root.relow.length) { const l = root.relow[0], page = root.all.find(i => i.key === l.key); root.relow = root.relow.slice(1); if (page && !page.hover && !page.low) { root.lowPut(page, l.height); return restart() } }
+            while (root.relow.length) { const l = root.relow[0], page = root.all.find(i => i.key === l.key); root.relow = root.relow.slice(1); if (page && !page.hover && !page.low) { root.lowPut(page, l.height, null, l.wide); return restart() } }
             const item = root.all.find(i => i.key === root.wanted && !i.hover)
             root.wanted = ""
             if (item) root.open(item)
@@ -1009,15 +1009,16 @@ ShellRoot {
     // where the new one was, in the list or on the screen.
     readonly property int lowLimit: 2
     function lowOldest() { const k = Object.keys(lows).find(k => glued.some(i => i.key === k)); return glued.find(i => i.key === k) || null }
-    function lowPut(item, height, other) {
+    // height and wide: as it was set by hand, and the width of the bar then.
+    function lowPut(item, height, other, wide) {
         if (!item || item.kind === "gap" || item.born || item.low || detaching) return
-        if (glued.length < lowLimit) return lowInto(item, height, null, true)
+        if (glued.length < lowLimit) return lowInto(item, height, null, true, wide)
         const out = glued.find(i => i.key === other) || lowOldest(), now = backItem(), front = item.shown || !now ? out.key : now.key, first = glued[0].key === out.key
         order = order.map(k => k === item.key ? out.key : k === out.key ? item.key : k)
-        lowEnd(out, () => { const again = all.find(i => i.key === item.key); if (again) lowInto(again, height, front, first) })
+        lowEnd(out, () => { const again = all.find(i => i.key === item.key); if (again) lowInto(again, height, front, first, wide) })
     }
     // Above the one that is already there, which does not move, or below it.
-    function lowInto(item, height, front, first) {
+    function lowInto(item, height, front, first, wide) {
         page = ""; endEdit()
         const now = front ? all.find(i => i.key === front) : backItem()
         const behind = now && now.key !== item.key ? now : lastItem(item.key) || pages.find(i => i.key !== item.key)
@@ -1028,7 +1029,7 @@ ShellRoot {
             const fresh = a !== item.address
             const there = glued.find(i => i.key !== item.key)
             if (there) { order = order.filter(k => k !== item.key); order.splice(order.indexOf(there.key) + (first ? 0 : 1), 0, item.key) }
-            lows = Object.assign({}, lows, {[item.key]: {height: height > 1 ? height : 0, shape: shape, fill: 0}})
+            lows = Object.assign({}, lows, {[item.key]: {height: height > 1 ? height : 0, wide: height > 1 ? wide || lowWide : 0, shape: shape, fill: 0}})
             lowHold.restart()
             if (item.hover) dispatch(['hl.dsp.window.pin({action="disable",' + win(a) + '})', 'hl.dsp.window.tag({tag="-hover",' + win(a) + '})'])
             if (!Logic.docked(windows.find(w => w.address === a))) dock(a)

@@ -27,9 +27,9 @@ Column {
     // A live stream has no end: nothing to move along.
     readonly property real length: inPage ? sound.duration || 0 : !!player && player.positionSupported && player.lengthSupported && player.length < 360000 ? Math.max(0, player.length) : 0
     property real now: 0
-    readonly property real place: length <= 0 ? 0 : inPage ? Math.min(length, sound.time + (going ? Math.max(0, now - sound.at) / 1000 * (sound.rate || 1) : 0)) : player ? player.position : 0
+    readonly property real place: length <= 0 ? 0 : inPage && sound ? Math.min(length, sound.time + (going ? Math.max(0, now - sound.at) / 1000 * (sound.rate || 1) : 0)) : player ? player.position : 0
     onSoundChanged: now = Date.now()
-    Timer { interval: 1000; repeat: true; running: deck.going && deck.length > 0 && deck.visible; onTriggered: { deck.now = Date.now(); if (!deck.inPage) deck.player.positionChanged() } }
+    Timer { interval: 1000; repeat: true; running: deck.going && deck.length > 0 && deck.visible; onTriggered: { deck.now = Date.now(); if (!deck.inPage && deck.player) deck.player.positionChanged() } }
     function move(by) { const to = Math.max(0, Math.min(length - 1, place + by)); if (inPage) told({time: to}); else player.position = to }
     readonly property bool movable: length > 0 && (inPage || !!player && player.canSeek)
     readonly property int step: width < 300 ? 26 : 31
