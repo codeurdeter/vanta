@@ -168,6 +168,9 @@ test('a window that places itself under the bar comes out of it', () => {
   assert.deepEqual(plain(L.aside(area,960,[591,253],[738,468])),{x:947,y:253,w:738,h:468});
   assert.deepEqual(plain(L.aside(area,960,[300,40],[500,300])),{x:711,y:40,w:500,h:300});
   assert.deepEqual(plain(L.aside(area,960,[0,0],[1920,1080])),{x:711,y:0,w:1209,h:1080});
+  // Over the bar when it was put there, never outside of the screen.
+  const all={x:0,y:0,w:1920,h:1080}; assert.equal(L.aside(area,960,[300,40],[500,300],all),null); assert.deepEqual(plain(L.aside(area,960,[-40,900],[500,300],all)),{x:0,y:780,w:500,h:300});
+  assert.deepEqual(plain(L.aside(area,960,[1700,40],[500,300])),{x:1420,y:40,w:500,h:300});
 });
 test('views and their width are remembered', () => {
   const clients=[{...foot('0x1',5,0,240),size:[600,800]},{...foot('0x2',5,1,840),size:[200,800]},{...foot('0x3',6,2,240),size:[800,800],floating:true}];
@@ -199,8 +202,10 @@ test('floating pages keep their row, their tab and their place', () => {
 test('a floating page always stays within reach', () => {
   const area={x:240,y:0,w:1296,h:864};
   assert.deepEqual(plain(L.floatBox(area)),{x:564,y:164,w:648,h:536});
-  assert.equal(L.floatBox(area,{x:1536,y:900}).y,824);
-  assert.deepEqual(plain(L.keepInside(area,-5000,-50,600,400)),{x:240,y:8,w:600,h:400});
+  assert.equal(L.floatBox(area,{x:1536,y:900}).y,area.y+area.h-536);
+  // Always whole on the screen, smaller when it is larger than that.
+  assert.deepEqual(plain(L.keepInside(area,-5000,-50,600,400)),{x:240,y:0,w:600,h:400});
+  assert.deepEqual(plain(L.keepInside({x:8,y:28,w:1000,h:700},900,900,5000,400)),{x:8,y:328,w:1000,h:400});
 });
 test('levels move by steps and reach the lowest value', () => {
   assert.deepEqual([[7,1],[7,-1],[5,-1],[10,1],[10,-1],[1,1],[100,1]].map(([v,by]) => L.stepped(v,by,5)),[10,5,0,15,5,5,105]);
@@ -336,22 +341,26 @@ test('the pages of the bar share its height without ever being drawn over each o
   const all=H([p('a',400,'firm',400),p('b',400,'firm',400)],600,2); assert.ok(all.a+all.b<=600);
 });
 
-test('two tabs on each line, read from left to right, the same rule for the list and for the pages of the bar', () => {
+test('two columns filled from left to right, pages shown together in the same one, what is unfolded under its own row', () => {
   const i=(key,view=null,block='')=>({key,view,block}), none=()=>0, at=Math.round;
   const lay=(items,two,extra=none,page=none)=>plain(L.lines(items,two,480,33,1,at,extra,page)), xy=l=>Object.fromEntries(Object.entries(l.rows).map(([k,r])=>[k,[r.x,r.y,r.w]]));
   assert.deepEqual(xy(lay([i('a'),i('b'),i('c')],false)),{a:[0,0,480],b:[0,33,480],c:[0,66,480]});
-  const l=lay([i('a'),i('b'),i('c')],true); assert.deepEqual(xy(l),{a:[0,0,240],b:[240,0,240],c:[0,33,480]}); assert.deepEqual([l.count,l.height],[2,66]);
-  // Pages shown together keep lines of their own: the one before them has the whole line.
-  const g=lay([i('a'),i('x',5,'first'),i('y',5,'last'),i('b')],true); assert.deepEqual(xy(g),{a:[0,0,480],x:[0,33,240],y:[240,33,240],b:[0,66,480]});
-  const t=lay([i('x',5,'first'),i('y',5,'middle'),i('z',5,'last'),i('b')],true); assert.deepEqual([t.rows.x.down,t.rows.z.down,t.rows.x.cut,t.count],[true,false,false,3]);
-  // What is unfolded goes under the line, and moves nothing on it.
-  const e=lay([i('a'),i('b'),i('c')],true,k=>k.key==='b'?50:0); assert.deepEqual(xy(e),{a:[0,0,240],b:[240,0,240],c:[0,83,480]}); assert.equal(e.rows.b.more,33);
-  // Two pages under their titles on one line, a line between them.
-  const p=lay([i('a'),i('b')],true,none,()=>200); assert.deepEqual([p.rows.a.page,p.rows.b.page,p.height],[33,234,434]);
+  const l=lay([i('a'),i('b'),i('c')],true); assert.deepEqual(xy(l),{a:[0,0,240],b:[240,0,240],c:[0,33,240]}); assert.deepEqual([l.count,l.height],[2,66]);
+  assert.deepEqual(xy(lay([i('a')],true)),{a:[0,0,480]});
+  // Together: one under the other, in the column with fewer rows; the next ones fill the other column.
+  const g=lay([i('a'),i('x',5,'first'),i('y',5,'last'),i('b'),i('c')],true); assert.deepEqual(xy(g),{a:[0,0,240],x:[240,0,240],y:[240,33,240],b:[0,33,240],c:[0,66,240]});
+  assert.deepEqual([g.rows.x.down,g.rows.y.down,g.rows.a.cut,g.rows.x.cut],[true,false,true,false]);
+  // Unfolded: only what is under it in its column goes down, and nothing changes column.
+  const e=lay([i('a'),i('b'),i('c'),i('d')],true,k=>k.key==='b'?50:0); assert.deepEqual(xy(e),{a:[0,0,240],b:[240,0,240],c:[0,33,240],d:[240,83,240]});
+  // Two pages of the bar under both titles, a line between them, and nothing empty beside the controls of one.
+  const p=lay([i('a'),i('b')],true,k=>k.key==='b'?50:0,()=>200); assert.deepEqual([p.rows.a.page,p.rows.b.page,p.rows.a.fill,p.rows.b.second,p.height],[83,284,50,true,484]);
   const o=lay([i('a'),i('b')],false,none,()=>200); assert.deepEqual([o.rows.a.page,o.rows.b.y,o.rows.b.page,o.height],[33,233,33,466]);
-  const u=(l,items,two,x,y)=>plain(L.under(l,items,two,480,33,x,y)), abc=[i('a'),i('b'),i('c')];
-  assert.deepEqual(u(l,abc,true,300,5),{index:1,part:.25}); assert.equal(u(l,abc,true,10,90),null); assert.equal(u(l,abc,true,-40,40).index,2);
-  assert.deepEqual(u(e,abc,true,10,60),{index:1,part:1}); assert.equal(u(p,[i('a'),i('b')],true,10,300).index,1);
+  const u=(l,items,x,y)=>plain(L.under(l,items,480,33,x,y)), abc=[i('a'),i('b'),i('c'),i('d')];
+  assert.deepEqual(u(e,abc,300,41.5),{index:1,part:.5}); assert.equal(u(l,abc.slice(0,3),300,40),null); assert.equal(u(e,abc,-40,40).index,2); assert.equal(u(p,[i('a'),i('b')],10,300).index,1);
+  // Dropped, a row takes the place under the pointer.
+  const land=(items,key,x,y)=>{ const r=L.landing(items,key,480,33,at,none,x,y); return [r.index,r.x,r.y]; };
+  assert.deepEqual(land(abc,'a',300,40),[4,240,33]); assert.deepEqual(land(abc,'d',10,5),[0,0,0]); assert.deepEqual(land(abc,'a',10,40),[3,0,33]);
+  assert.deepEqual(land([i('a'),i('x',5,'first'),i('y',5,'last'),i('b')],'b',300,10),[1,240,0]);
 });
 
 test('pages one above the other are known from their places, up to three', () => {

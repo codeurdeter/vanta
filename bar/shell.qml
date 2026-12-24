@@ -267,6 +267,7 @@ ShellRoot {
         if (!now || starting || spaceHold.running || now.key === lastActive) return
         const gone = lastActive !== "" && !all.some(i => i.key === lastActive)
         lastActive = now.key
+        if (!walk && !now.low) seen = [now.key].concat(seen.filter(k => k !== now.key && homeOf[k] !== undefined))
         // The last page was closed and something of another space came up: stay here.
         if (now.hover) { lastFloat = now.key; return }
         if (now.low) return
@@ -276,6 +277,31 @@ ShellRoot {
         if (!away) return
         space = homeOf[now.key]
     }
+    // Alt+Tab: every row, the floating ones too, in the order they were last seen; those not seen yet follow. While the key is
+    // held the order does not change, and only the page where it is let go counts as seen.
+    property var seen: []
+    property var walk: null
+    function tabStep(by) {
+        if (!walk) {
+            const rows = items.filter(i => i.kind !== "gap" && !i.low).map(i => i.key), now = currentItem(), first = now && !now.low ? now.key : ""
+            const known = seen.filter(k => rows.includes(k)), keys = [first].concat(known.concat(rows.filter(k => !known.includes(k))).filter(k => k !== first))
+            walk = {keys: keys, at: 0, recent: recent}
+        }
+        const n = walk.keys.length
+        let at = walk.at, item = null
+        // One that was closed meanwhile, or the bar itself, is passed.
+        for (let k = 0; k < n && !item; k++) { at = (at + by + n) % n; item = items.find(i => i.key === walk.keys[at]) || null }
+        if (!item) return tabEnd()
+        walk = Object.assign({}, walk, {at: at}); walkEnd.restart(); open(item)
+    }
+    function tabEnd() {
+        const w = walk, key = w && w.keys[w.at], item = key && items.find(i => i.key === key)
+        walk = null; walkEnd.stop()
+        if (!item) return
+        seen = [key].concat(w.keys.filter(k => k && k !== key))
+        recent = (item.hover ? [] : [key]).concat(w.recent.filter(k => k !== key))
+    }
+    Timer { id: walkEnd; interval: 6000; onTriggered: root.tabEnd() }
     function goSpace(id, again) {
         if (id === space && !again && !blank) return
         gapAt = ""
@@ -630,16 +656,18 @@ ShellRoot {
     }
     // Where every row is, in the list and among those of the pages shown in the bar.
     function unfolds(i) { return optionsTall(i) + deckTall(i) }
+    // From 440 on, what a row unfolds takes fewer lines.
+    function flatRow(i) { return (broad && (i.low ? glued : listed).length > 1 ? Px.at(lowWide / 2) : lowWide) >= 440 }
     readonly property var listLay: Logic.lines(listed, broad, list.width, rowHeight, Px.gap, Px.at, unfolds, () => 0)
     readonly property var glueLay: Logic.lines(glued, broad, glue.width, rowHeight, Px.gap, Px.at, unfolds, lowTall)
-    readonly property var nowhere: ({x: 0, y: 0, w: 0, second: false, cut: false, down: false, more: 0, extra: 0, page: 0, tall: 0})
-    function rowAt(x, y) { return Logic.under(listLay, listed, broad, list.width, rowHeight, x, y + list.contentY) }
-    function gluedAt(x, y) { const at = Logic.under(glueLay, glued, broad, glue.width, rowHeight, x, y - bottom.y - glue.y + glue.contentY); return at ? at.index : -1 }
+    readonly property var nowhere: ({x: 0, y: 0, w: 0, second: false, cut: false, down: false, extra: 0, fill: 0, page: 0, tall: 0})
+    function rowAt(x, y) { return Logic.under(listLay, listed, list.width, rowHeight, x, y + list.contentY) }
+    function gluedAt(x, y) { const at = Logic.under(glueLay, glued, glue.width, rowHeight, x, y - bottom.y - glue.y + glue.contentY); return at ? at.index : -1 }
     function scrollTo(y) { list.contentY = Px.at(Math.max(0, Math.min(list.contentHeight - list.height, y))) }
     function reveal(key) {
         const r = listLay.rows[key]
         if (!r) return
-        const end = r.y + (r.extra ? r.more + r.extra : rowHeight)
+        const end = r.y + rowHeight + r.extra
         if (end > list.contentY + list.height) scrollTo(end - list.height)
         if (r.y < list.contentY) scrollTo(r.y)
     }
@@ -649,6 +677,19 @@ ShellRoot {
     // Kept in front, it stays over every page. Put away, it waits in a hidden view.
     property string lastFloat: ""
     readonly property var room: { const s = screenOf; return {x: s.x + panel.width, y: s.y, w: s.width - panel.width, h: s.height} }
+    // Around a floating page: its frame, with a head. The page and its frame always stay on the screen: beside the bar by
+    // themselves, over it when they are put there.
+    readonly property int rimWide: 8
+    readonly property int headTall: 28
+    function framed(r) { return {x: r.x + rimWide, y: r.y + headTall, w: r.w - rimWide * 2, h: r.h - headTall - rimWide} }
+    readonly property var beside: framed(room)
+    readonly property var whole: framed({x: screenOf.x, y: screenOf.y, w: screenOf.width, h: screenOf.height})
+    // {address: the view it is over}
+    property var overBar: ({})
+    function overCalls(address, on) { return on ? ['hl.dsp.window.tag({tag="+over",' + win(address) + '})', 'hl.dsp.window.pin({action="enable",' + win(address) + '})', 'hl.dsp.window.alter_zorder({mode="top",' + win(address) + '})'] : ['hl.dsp.window.pin({action="disable",' + win(address) + '})', 'hl.dsp.window.tag({tag="-over",' + win(address) + '})'] }
+    function setOver(address, view) { const o = Object.assign({}, overBar); if (view) o[address] = view; else delete o[address]; overBar = o }
+    // The bar goes under the pages that float over it, except while it is being used.
+    readonly property bool covered: page === "" && !editing && !drag && !sizing && frames.some(w => (grab && grab.address === w.address ? grab.now.x : w.at[0]) - rimWide < screenOf.x + panel.width)
     function win(address) { return 'window="address:' + address + '"' }
     Timer { id: floatHold; interval: 600; onTriggered: root.settleFloats() }
     function change(address, values) { windowsText = ""; windows = windows.map(w => w.address === address ? Object.assign({}, w, values) : w) }
@@ -660,7 +701,7 @@ ShellRoot {
         const now = backItem(), rest = item.view !== null ? items.find(i => i.view === item.view && i.key !== item.key) : null
         const behind = now && now.key !== item.key ? now : rest || lastItem(item.key) || pages.find(i => i.key !== item.key)
         ownWindow(item, a => {
-            const b = Logic.floatBox(room, at, box), back = behind && all.find(i => i.key === behind.key), w = back && windows.find(c => c.address === back.address)
+            const b = Logic.floatBox(box ? whole : beside, at, box), back = behind && all.find(i => i.key === behind.key), w = back && windows.find(c => c.address === back.address)
             floatHold.restart(); lastFloat = item.key
             const calls = ['hl.dsp.window.tag({tag="+hover",' + win(a) + '})', 'hl.dsp.window.float({action="enable",' + win(a) + '})', 'hl.dsp.window.resize({x=' + b.w + ',y=' + b.h + ',' + win(a) + '})', 'hl.dsp.window.move({x=' + b.x + ',y=' + b.y + ',' + win(a) + '})']
             if (box && !kept) calls.push(moveCall(a, '"special:hover"', false))
@@ -679,7 +720,7 @@ ShellRoot {
         for (const w of Logic.arrivals(windows)) {
             if (welcomed[w.address]) continue
             welcomed[w.address] = true
-            const b = Logic.keepInside(room, w.at[0], w.at[1], Math.min(w.size[0], room.w - 24), Math.min(w.size[1], room.h - 24)), x = Math.max(room.x + 12, b.x), y = Math.max(room.y + 12, b.y)
+            const b = Logic.keepInside(beside, w.at[0], w.at[1], w.size[0], w.size[1]), x = b.x, y = b.y
             calls.push('hl.dsp.window.tag({tag="+hover",' + win(w.address) + '})', 'hl.dsp.window.tag({tag="+born",' + win(w.address) + '})')
             if (b.w !== w.size[0] || b.h !== w.size[1]) calls.push('hl.dsp.window.resize({x=' + b.w + ',y=' + b.h + ',' + win(w.address) + '})')
             if (x !== w.at[0] || y !== w.at[1]) calls.push('hl.dsp.window.move({x=' + x + ',y=' + y + ',' + win(w.address) + '})')
@@ -689,18 +730,20 @@ ShellRoot {
         if (calls.length) { floatHold.restart(); dispatch(calls); refresh() }
         if (!strays.running && Logic.popups(popups, windows, chromeMap).length) strays.restart()
     }
-    // Never under the bar: some programs (Windows ones above all) place themselves again after they have opened, and
+    // Never outside of the screen, nor by themselves over the bar: some programs (Windows ones above all) place themselves again after they have opened, and
     // the bar may get wider. A program that insists is left alone after a few times.
     property var pushed: ({})
     function pushOut() {
         if (grab || sizing) return
         const mid = screenOf.x + screenOf.width / 2, calls = [], now = Date.now()
         for (const w of windows) {
-            const b = Logic.hovering(w) && w.mapped !== false && !w.fullscreen ? Logic.aside(room, mid, w.at, w.size) : null
+            // (the bar was restarted)
+            if (Logic.over(w) && !overBar[w.address] && w.workspace.id > 0) setOver(w.address, w.workspace.id)
+            const b = Logic.hovering(w) && w.mapped !== false && !w.fullscreen ? Logic.aside(beside, mid, w.at, w.size, overBar[w.address] ? whole : null) : null
             if (!b) continue
             const p = pushed[w.address] && now - pushed[w.address].since < 4000 ? pushed[w.address] : pushed[w.address] = {since: now, count: 0}
             if (++p.count > 8) continue
-            if (b.w !== w.size[0]) calls.push('hl.dsp.window.resize({x=' + b.w + ',y=' + b.h + ',' + win(w.address) + '})')
+            if (b.w !== w.size[0] || b.h !== w.size[1]) calls.push('hl.dsp.window.resize({x=' + b.w + ',y=' + b.h + ',' + win(w.address) + '})')
             calls.push('hl.dsp.window.move({x=' + b.x + ',y=' + b.y + ',' + win(w.address) + '})')
         }
         if (calls.length) { dispatch(calls); pushAgain.restart() }
@@ -715,7 +758,7 @@ ShellRoot {
     Timer {
         id: strays; interval: 80
         onTriggered: { for (const w of root.online ? Logic.popups(root.popups, root.windows, root.chromeMap) : []) {
-            const b = Logic.floatBox(root.room, null, [root.room.x + (root.room.w - 540) / 2, root.room.y + (root.room.h - 680) / 2, 540, 680])
+            const b = Logic.floatBox(root.beside, null, [root.room.x + (root.room.w - 540) / 2, root.room.y + (root.room.h - 680) / 2, 540, 680])
             const under = root.windows.filter(c => !c.floating && !/^special/.test(c.workspace.name) && c.address !== w.address && c.focusHistoryID >= 0).sort((a, b) => a.focusHistoryID - b.focusHistoryID)[0], a = w.address
             root.welcomed[a] = true; floatHold.restart(); root.lastFloat = "w" + a
             root.dispatch(['hl.dsp.window.tag({tag="+hover",' + root.win(a) + '})', 'hl.dsp.window.tag({tag="+born",' + root.win(a) + '})', 'hl.dsp.window.fullscreen_state({internal=0,client=0,action="set",' + root.win(a) + '})', 'hl.dsp.window.float({action="enable",' + root.win(a) + '})',
@@ -728,7 +771,8 @@ ShellRoot {
         if (!valid(item.address)) return
         const back = beside ? backItem() : null, w = back && windows.find(c => c.address === back.address)
         floatHold.restart()
-        dispatch(['hl.dsp.window.pin({action="disable",' + win(item.address) + '})', moveCall(item.address, w ? w.workspace.id : '"emptynm"', true), 'hl.dsp.window.float({action="disable",' + win(item.address) + '})', 'hl.dsp.window.tag({tag="-hover",' + win(item.address) + '})', focusCall(item.address)])
+        dispatch(['hl.dsp.window.pin({action="disable",' + win(item.address) + '})', moveCall(item.address, w ? w.workspace.id : '"emptynm"', true), 'hl.dsp.window.float({action="disable",' + win(item.address) + '})', 'hl.dsp.window.tag({tag="-hover",' + win(item.address) + '})', 'hl.dsp.window.tag({tag="-over",' + win(item.address) + '})', focusCall(item.address)])
+        setOver(item.address, 0)
         change(item.address, {tags: [], floating: false, pinned: false})
     }
     function showFloat(item) {
@@ -738,14 +782,15 @@ ShellRoot {
         // Without a known row, over whatever was last on screen.
         const w = back && windows.find(c => c.address === back.address) || (blank ? null : windows.filter(c => !c.floating && c.focusHistoryID >= 0).sort((a, b) => a.focusHistoryID - b.focusHistoryID)[0])
         floatHold.restart(); lastFloat = item.key
-        dispatch((item.kept ? [] : [moveCall(item.address, w ? w.workspace.id : '"emptynm"', true)]).concat([focusCall(item.address), 'hl.dsp.window.bring_to_top()']))
+        dispatch((item.kept ? [] : [moveCall(item.address, w ? w.workspace.id : '"emptynm"', true)]).concat([focusCall(item.address), 'hl.dsp.window.bring_to_top()'], overBar[item.address] ? overCalls(item.address, true) : []))
+        if (overBar[item.address] && w) setOver(item.address, w.workspace.id)
         if (item.kind === "tab" && !item.paneActive) send("activate_tab", {id: item.id, quick: true})
         // The one that was in front makes room.
         for (const f of floats) if (f.shown && !f.kept && f.address !== item.address) hideFloat(f)
     }
     function hideFloat(item) {
         if (!valid(item.address)) return
-        dispatch((item.kept ? ['hl.dsp.window.pin({action="disable",' + win(item.address) + '})'] : []).concat([moveCall(item.address, '"special:hover"', false)]))
+        putAway(item.address)
     }
     function toggleFloat() {
         const front = floats.find(i => i.active) || floats.find(i => i.shown && !i.kept)
@@ -757,16 +802,19 @@ ShellRoot {
     // the focus alone may move with the pointer.
     function settleFloats() {
         const w = focused
-        if (!w || floatHold.running || grab || w.floating) return
-        for (const c of windows) if (Logic.hovering(c) && !c.pinned && c.workspace.id !== w.workspace.id && !/^special/.test(c.workspace.name)) putAway(c.address)
+        if (!w || floatHold.running || grab) return
+        // Reached without the bar (the keys, a program that calls): it was put away, it comes in front as from the list.
+        if (w.workspace.name === "special:hover") { const i = floats.find(i => i.address === w.address); if (i) showFloat(i); return }
+        if (w.floating) return
+        for (const c of windows) if (Logic.hovering(c) && !Logic.fixed(c) && (overBar[c.address] || c.workspace.id) !== w.workspace.id && !/^special/.test(c.workspace.name)) putAway(c.address)
     }
-    function putAway(address) { dispatch([moveCall(address, '"special:hover"', false)]) }
+    function putAway(address) { const w = windows.find(c => c.address === address); dispatch((w && w.pinned ? ['hl.dsp.window.pin({action="disable",' + win(address) + '})'] : []).concat([moveCall(address, '"special:hover"', false)])) }
     function clicked() {
         if (menu.visible && !menuOver.hovered) menu.visible = false
         if (windows.some(c => Logic.hovering(c) && !/^special/.test(c.workspace.name))) pushAgain.restart()
-        const front = windows.filter(c => Logic.hovering(c) && !c.pinned && !/^special/.test(c.workspace.name))
+        const front = windows.filter(c => Logic.hovering(c) && !Logic.fixed(c) && !/^special/.test(c.workspace.name))
         if (front.length && !grab) pointer((x, y) => {
-            if (x < room.x || windows.some(c => c.floating && !/^special/.test(c.workspace.name) && Logic.within(c, x, y, 10))) return
+            if (x < room.x || windows.some(c => c.floating && !/^special/.test(c.workspace.name) && Logic.within(c, x, y, 10, headTall + 2))) return
             front.forEach(c => putAway(c.address))
         })
     }
@@ -783,8 +831,10 @@ ShellRoot {
     }
     function grabStep(x, y) {
         const g = grab, dx = x - g.px, dy = y - g.py
-        const b = g.mode === "move" ? Logic.keepInside(room, g.x + dx, g.y + dy, g.w, g.h) : Logic.stretched(room, g, g.mode, dx, dy)
+        const b = g.mode === "move" ? Logic.keepInside(whole, g.x + dx, g.y + dy, g.w, g.h) : Logic.stretched(whole, g, g.mode, dx, dy)
         if (b.x === g.now.x && b.y === g.now.y && b.w === g.now.w && b.h === g.now.h) return
+        const w = windows.find(c => c.address === g.address), over = b.x < beside.x
+        if (w && !Logic.fixed(w) && over !== !!overBar[g.address]) { setOver(g.address, over ? w.workspace.id : 0); dispatch(overCalls(g.address, over)); change(g.address, {pinned: over, tags: (w.tags || []).filter(t => !Logic.over({tags: [t]})).concat(over ? ["over"] : [])}) }
         dispatch((b.w !== g.now.w || b.h !== g.now.h ? ['hl.dsp.window.resize({x=' + b.w + ',y=' + b.h + ',' + win(g.address) + '})'] : []).concat(['hl.dsp.window.move({x=' + b.x + ',y=' + b.y + ',' + win(g.address) + '})']))
         grab = Object.assign({}, g, {now: b})
     }
@@ -826,9 +876,8 @@ ShellRoot {
     // for a panel or for the choices when these need the room; the titles stay.
     readonly property var glued: items.filter(i => i.low)
     // In a wide bar their titles share one line, and the pages follow: the one on the left is above.
-    readonly property bool shared: broad && glued.length === 2
-    readonly property real titlesTall: (shared ? rowHeight + Px.gap : glued.length * rowHeight) + glued.reduce((s, i) => s + deckTall(i), 0)
-    readonly property real gluedTall: titlesTall + glued.reduce((s, i) => s + optionsTall(i) + lowWant(i), 0)
+    readonly property real titlesTall: !glued.length ? 0 : broad && glued.length === 2 ? rowHeight + Px.gap + Math.max(deckTall(glued[0]), deckTall(glued[1])) : glued.reduce((s, i) => s + rowHeight + deckTall(i), 0)
+    readonly property real gluedTall: !glued.length ? 0 : (broad && glued.length === 2 ? rowHeight + Px.gap + Math.max(unfolds(glued[0]), unfolds(glued[1])) : glued.reduce((s, i) => s + rowHeight + unfolds(i), 0)) + glued.reduce((s, i) => s + lowWant(i), 0)
     readonly property bool glueRoom: choosing ? body.height - sheet.others - gluedTall > 240 : page === "" || sheet.wanted <= sheet.space - gluedTall - Px.gap * 2
     function lowTall(i) { return glueRoom ? lowWant(i) : 0 }
     // Where each page is, in the bar: y and h all of it, from and to what the list lets see of it, edge where it is pulled.
@@ -1045,9 +1094,11 @@ ShellRoot {
         const inside = over && over.key !== drag.key && !over.low && !drag.low && !over.hover && !drag.hover && !before && !after ? over.key : ""
         if (inside && over.kind === "gap") { hold.stop(); overKey = ""; mergeKey = inside }
         else if (inside !== overKey || mergeKey !== inside && !hold.running) { overKey = inside; mergeKey = ""; inside ? hold.restart() : hold.stop() }
-        dropIndex = !at ? (y < 0 ? 0 : listed.length) : at.index + Math.round(part)
+        // Two columns: the place it takes. One column, or inside its own group: the line between two rows.
+        const land = broad && dropOut ? Logic.landing(listed, drag.key, list.width, rowHeight, Px.at, unfolds, x === undefined ? dragX : x, y + list.contentY) : null
         const near = at || (listed.length ? {index: y < 0 ? 0 : listed.length - 1, part: y < 0 ? 0 : 1} : null), r = near && listLay.rows[listed[near.index].key]
-        dropMark = !r ? null : broad ? {x: Math.max(0, r.x + (near.part >= .5 ? r.w : 0) - 1), y: r.y, w: 2, h: rowHeight - Px.gap} : {x: 0, y: Math.max(0, r.y + (near.part >= .5 ? rowHeight + r.extra : 0) - 1), w: list.width, h: 2}
+        dropIndex = land ? land.index : !at ? (y < 0 ? 0 : listed.length) : at.index + Math.round(part)
+        dropMark = land ? {x: land.x, y: land.y, w: land.w - Px.gap, h: rowHeight - Px.gap, box: true} : r ? {x: r.x, y: Math.max(0, r.y + (near.part >= .5 ? rowHeight + r.extra : 0) - 1), w: r.w, h: 2} : null
         edgeScroll.running = (y < 20 && list.contentY > 0) || (y > list.height - 20 && list.contentY < list.contentHeight - list.height)
     }
     function dragEnd() {
@@ -1361,7 +1412,7 @@ ShellRoot {
         const time = inPage ? s.duration > 0 : !!p && p.positionSupported && p.lengthSupported && p.length > 0 && p.length < 360000
         return inPage || p || strip ? {buttons: inPage || !!p, strip: strip, time: time} : null
     }
-    function deckTall(i) { const p = deckParts(i); return p ? Px.at(28) + (p.time && !broad ? Px.at(22) : 0) + Px.gap : 0 }
+    function deckTall(i) { const p = deckParts(i); return p ? Px.at(28) + (p.time && !flatRow(i) ? Px.at(22) : 0) + Px.gap : 0 }
     function deck(item) {
         const next = Object.assign({}, decks)
         if (next[item.key]) delete next[item.key]; else next[item.key] = true
@@ -1445,7 +1496,10 @@ ShellRoot {
     property bool numbers: false
     property double heldSince: 0
     Timer { id: numbersEnd; interval: 10000; onTriggered: root.numbers = false }
-    Key { name: "hold"; onPressed: { root.heldSince = Date.now(); root.numbers = true; numbersEnd.restart() } onReleased: root.numbers = false }
+    Key { name: "hold"; onPressed: { root.heldSince = Date.now(); root.numbers = true; numbersEnd.restart() } onReleased: { root.numbers = false; root.tabEnd() } }
+    Key { name: "alt"; onReleased: root.tabEnd() }
+    Key { name: "tab"; onPressed: root.tabStep(1) }
+    Key { name: "tabback"; onPressed: root.tabStep(-1) }
     Key { name: "super"; onReleased: { const short = Date.now() - root.heldSince < 300; root.numbers = false; if (short) root.choosing && root.listing ? root.endEdit() : root.edit(true) } }
     Key { name: "clipboard"; onPressed: root.show("clipboard") }
     Key { name: "notes"; onPressed: root.show("notes") }
@@ -1656,7 +1710,7 @@ ShellRoot {
         Region { id: holed; width: panel.width; height: panel.height; Hole { nth: 0 } Hole { nth: 1 } }
         Repeater { model: root.walls.length; delegate: Rectangle { required property int index; readonly property var one: root.walls[index] || {y: 0, h: 0}; y: one.y; width: panel.width; height: one.h; color: "#0b0b0e" } }
         Rectangle { visible: root.holes.length > 0; x: root.lowWide; width: Px.gap; height: parent.height; color: "#0b0b0e" }
-        WlrLayershell.layer: WlrLayer.Top
+        WlrLayershell.layer: root.covered ? WlrLayer.Bottom : WlrLayer.Top
         WlrLayershell.namespace: "vanta"
         // The sidebar only takes the keyboard while something is typed in it.
         // Taken firmly at first (also from a shortcut), then kept only until something else is clicked.
@@ -1912,8 +1966,9 @@ ShellRoot {
                     property real pressX: 0
                     property real pressY: 0
                     readonly property var place: root.listLay.rows[modelData.key] || root.glueLay.rows[modelData.key] || root.nowhere
-                    readonly property bool over: hover.hovered || onMore.hovered
-                    x: place.x; y: place.y; width: place.w; height: root.rowHeight; visible: width > 0
+                    readonly property bool over: hover.hovered
+                    readonly property bool flat: root.flatRow(modelData)
+                    x: place.x; y: place.y; width: place.w; height: root.rowHeight + place.extra + place.fill; visible: width > 0
                     // Its own line, then what it plays when that is unfolded.
                     readonly property var parts: root.deckParts(modelData)
                     readonly property real tall: root.rowHeight
@@ -1921,11 +1976,10 @@ ShellRoot {
                     readonly property bool asked: root.options === modelData.key
                     readonly property var sounding: root.heard.rows[modelData.key] || null
                     readonly property string sketch: Logic.sketch(modelData, root.windows, root.glued)
-                    // Without the line that ends it, unless what it unfolds or its group goes on under it.
-                    readonly property bool opens: place.extra > 0 && place.more === tall
-                    readonly property real bodyTall: tall - (opens || place.down ? 0 : Px.gap)
+                    // Without the line that ends it, unless its group goes on under it.
+                    readonly property real bodyTall: height - (place.down ? 0 : Px.gap)
                     readonly property color ground: modelData.active || here ? "#2b2b33" : over && !root.drag ? "#212127" : modelData.shown ? "#1e1e24" : vacant ? "transparent" : "#151519"
-                    z: place.tall ? 2 : place.extra ? 1 : 0
+                    z: place.tall ? 2 : 0
                     opacity: dragged ? .35 : 1
                     acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
                     preventStealing: true
@@ -1962,17 +2016,12 @@ ShellRoot {
                             }
                         }
                     }
-                    // What it unfolds, as wide as the bar, on the same ground as the row.
-                    Item {
-                    id: more
-                    x: -row.x; y: row.place.more; width: root.lowWide; height: Math.max(0, row.place.extra - Px.gap); visible: row.place.extra > 0
-                    HoverHandler { id: onMore }
-                    Rectangle { anchors.fill: parent; color: row.ground }
+                    // What it unfolds, under it and as wide as it is.
                     Loader {
-                        width: parent.width
+                        y: row.tall; width: parent.width - (row.place.cut ? Px.gap : 0)
                         active: row.asked
                         sourceComponent: Options {
-                            flat: root.broad
+                            flat: row.flat
                             place: root.placeOf(row.modelData); first: row.modelData.block === "first"; together: root.groupOf(row.modelData).length; readonly property var hostRow: root.hostOf(row.modelData); host: hostRow ? hostRow.title : ""; hosts: hostRow ? root.groupOf(hostRow).length : 0; pinned: !!row.modelData.locked; tab: row.modelData.kind === "tab"; spaces: root.otherSpaces(row.modelData)
                             sleepy: tab && !row.modelData.paneActive && !row.modelData.audible && !row.modelData.discarded
                             onPlaced: where => root.putAt(row.modelData, where)
@@ -1983,16 +2032,15 @@ ShellRoot {
                     Timer { interval: 1500; running: row.asked && !row.over; onTriggered: root.options = "" }
                     Loader {
                         id: deck
-                        y: row.optionsTall; width: parent.width
+                        y: row.tall + row.optionsTall; width: parent.width - (row.place.cut ? Px.gap : 0)
                         active: !!row.parts
                         sourceComponent: Deck {
-                            flat: root.broad; buttons: !!row.parts && row.parts.buttons; strip: !!row.parts && row.parts.strip
+                            flat: row.flat; buttons: !!row.parts && row.parts.buttons; strip: !!row.parts && row.parts.strip
                             ink: row.over && !root.drag || row.modelData.active ? "#b4b4bc" : "#6b6b75"; tab: row.modelData.kind === "tab"; muted: !!row.modelData.muted; sound: row.modelData.sound || null
                             player: row.sounding ? row.sounding.player : null; nodes: row.sounding ? row.sounding.nodes : []
                             onTold: what => root.setSound(row.modelData.id, what)
                             onSilenced: root.send("mute_tab", {id: row.modelData.id})
                         }
-                    }
                     }
                     // Every row is a block of its own, with its controls; pages shown together are one block. An empty place is a hole.
                     Rectangle { z: -2; width: parent.width - (row.place.cut ? Px.gap : 0); height: row.bodyTall; color: row.ground }
@@ -2014,8 +2062,7 @@ ShellRoot {
                     Text {
                         visible: root.expanded
                         height: row.tall
-                        // Alone on its line it stops before the sign of the scrolling, in the middle.
-                        anchors { left: parent.left; leftMargin: map.visible ? map.x + map.width : root.pictured || row.vacant ? 35 : 12; right: tools.left; rightMargin: thumb.visible && root.broad && !row.modelData.low && row.width > root.lowWide * .6 ? Math.max(0, tools.x - row.width / 2 + 6) : 0; top: parent.top }
+                        anchors { left: parent.left; leftMargin: map.visible ? map.x + map.width : root.pictured || row.vacant ? 35 : 12; right: tools.left; top: parent.top }
                         verticalAlignment: Text.AlignVCenter
                         text: row.merging ? (row.vacant ? "Put it here" : root.drag && row.modelData.view !== null && root.drag.view === row.modelData.view ? "Exchange them" : "Show together") : row.vacant ? "Empty" : row.modelData.title
                         elide: Text.ElideRight; textFormat: Text.PlainText
@@ -2047,7 +2094,7 @@ ShellRoot {
                 HoverHandler { id: onList }
                 Repeater { model: ScriptModel { values: root.listed; objectProp: "key" } delegate: rowOf }
                 // More tabs than room: how far the list is. Between the two columns, where it is also pulled; with one column,
-                // against the edge of the bar. It goes behind what a row unfolds.
+                // against the edge of the bar.
                 MouseArea {
                     id: thumb
                     readonly property real way: list.height - height
@@ -2073,7 +2120,7 @@ ShellRoot {
             Rectangle {
                 visible: !!root.drag && root.mergeKey === "" && root.overSpace === "" && !root.dragOut && !root.overLow; z: 5
                 readonly property var mark: root.dropMark || {x: 0, y: 0, w: 0, h: 0}
-                x: mark.x; width: mark.w; height: mark.h; color: root.accent
+                x: mark.x; width: mark.w; height: mark.h; color: mark.box ? "#33ffffff" : root.accent; border { width: mark.box ? 2 : 0; color: root.accent }
                 y: Math.min(list.height - 2, Math.max(0, mark.y - list.contentY))
             }
             Rectangle {
@@ -2395,7 +2442,7 @@ ShellRoot {
     PanelWindow {
         id: rim
         property real held: -1
-        visible: panel.visible
+        visible: panel.visible && !root.covered
         screen: panel.screen
         anchors { left: true; top: true; bottom: true }
         margins.left: held >= 0 ? held : panel.width
@@ -2495,7 +2542,8 @@ ShellRoot {
             }
         }
     }
-    // Frame of a floating page: the bar on top moves it, the other edges resize it, a double click puts it back.
+    // Frame of a floating page: it is moved by it, resized by its corners, and a double click puts it back in the list. Its
+    // head has its title and what makes it go: put away (a click in the list brings it back), a page like the others, closed.
     readonly property var frames: focused && focused.fullscreen > 0 ? [] : windows.filter(c => Logic.hovering(c) && !/^special/.test(c.workspace.name) && (c.pinned || focused && c.workspace.id === focused.workspace.id))
     Variants {
         model: [0, 1, 2]
@@ -2508,23 +2556,29 @@ ShellRoot {
             visible: !!win
             screen: root.screenOf
             anchors { left: true; top: true }
-            readonly property int rim: 8
-            margins { left: box.x - rim - screen.x; top: box.y - rim - screen.y }
-            implicitWidth: box.w + rim * 2; implicitHeight: box.h + rim * 2
+            readonly property int rim: root.rimWide
+            readonly property int head: root.headTall
+            readonly property var item: win && root.all.find(i => i.address === win.address && i.hover) || null
+            margins { left: box.x - rim - screen.x; top: box.y - head - screen.y }
+            implicitWidth: box.w + rim * 2; implicitHeight: box.h + head + rim
             exclusionMode: ExclusionMode.Ignore
             color: "transparent"
             // The first pixels of the page are kept too: Chrome shows its "exit full screen" button when they are touched.
-            mask: Region { width: frame.width; height: frame.height; Region { x: frame.rim; y: frame.rim + 4; width: frame.box.w; height: frame.box.h - 4; intersection: Intersection.Subtract } }
+            mask: Region { width: frame.width; height: frame.height; Region { x: frame.rim; y: frame.head + 4; width: frame.box.w; height: frame.box.h - 4; intersection: Intersection.Subtract } }
             WlrLayershell.layer: WlrLayer.Top
             WlrLayershell.namespace: "vanta-float"
             WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
-            property bool lit: false
-            Rectangle { anchors.fill: parent; color: "transparent"; border { width: frame.rim; color: frame.held || frame.lit ? "#55555e" : "#2b2b33" } }
-            Rectangle { anchors.fill: parent; color: "transparent"; border { width: 1; color: frame.held || frame.lit ? "#ffffff" : "#6b6b75" } }
+            readonly property bool lit: held || onFrame.hovered
+            readonly property color ground: lit ? "#3a3a42" : "#1e1e24"
+            Item { anchors.fill: parent; HoverHandler { id: onFrame } }
+            Rectangle { width: parent.width; height: frame.head; color: frame.ground }
+            Rectangle { y: parent.height - height; width: parent.width; height: frame.rim; color: frame.ground }
+            Rectangle { width: frame.rim; height: parent.height; color: frame.ground }
+            Rectangle { x: parent.width - width; width: frame.rim; height: parent.height; color: frame.ground }
+            Rectangle { anchors.fill: parent; color: "transparent"; border { width: 1; color: frame.lit ? "#8b8b94" : "#3a3a42" } }
             component Edge: MouseArea {
                 property string mode: "move"
                 hoverEnabled: true; preventStealing: true
-                onContainsMouseChanged: frame.lit = containsMouse
                 onPressed: root.grabStart(frame.win.address, mode)
                 onReleased: root.grabEnd()
                 onCanceled: root.grabEnd()
@@ -2543,12 +2597,23 @@ ShellRoot {
                     Rectangle { visible: parent.containsMouse || parent.pressed; width: 3; height: parent.height; color: "#ffffff"; x: parent.east ? parent.width - 3 : 0 }
                 }
             }
+            Text {
+                x: 12; width: ways.x - x - 6; height: frame.head; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; textFormat: Text.PlainText
+                text: frame.item ? frame.item.title : frame.win ? frame.win.title || "" : ""; font.pixelSize: 13; color: frame.lit ? "#ffffff" : "#a5a5ae"
+            }
+            Row {
+                id: ways
+                x: parent.width - width - 14; height: frame.head
+                Glyph { width: 32; height: parent.height; glyph: "minus"; idle: "#c4c4cc"; onClicked: frame.item ? root.hideFloat(frame.item) : root.putAway(frame.win.address) }
+                Glyph { visible: !!frame.item && !frame.item.born; width: 32; height: parent.height; size: 14; glyph: "square"; idle: "#c4c4cc"; onClicked: root.floatBack(frame.item) }
+                Glyph { width: 32; height: parent.height; glyph: "x"; idle: "#c4c4cc"; onClicked: frame.item ? root.close(frame.item) : root.dispatch(['hl.dsp.window.close({' + root.win(frame.win.address) + '})']) }
+            }
         }
     }
     PanelWindow {
         // Where a row pulled out of the bar will float, click-through.
         id: landing
-        readonly property var box: root.dragOut ? Logic.floatBox(root.room, root.dragOut) : null
+        readonly property var box: root.dragOut ? Logic.floatBox(root.beside, root.dragOut) : null
         visible: !!box
         screen: root.screenOf
         anchors { left: true; right: true; top: true; bottom: true }
@@ -2620,7 +2685,7 @@ ShellRoot {
     // The page it goes beside or below: the one on the screen. That one itself has none.
     function hostOf(i) { const b = backItem(); return b && b.key !== i.key ? b : null }
     function otherSpaces(i) { return spaces.filter(s => s.id !== homeOf[i.key]) }
-    function optionsTall(i) { return options === i.key ? Px.at(58) + (broad ? 0 : Px.at(22)) + (Px.at(28) + Px.gap) * (otherSpaces(i).length ? 2 : 1) : 0 }
+    function optionsTall(i) { return options === i.key ? Px.at(58) + (flatRow(i) ? 0 : Px.at(22)) + (Px.at(28) + Px.gap) * (otherSpaces(i).length ? 2 : 1) : 0 }
     function putAt(i, where) {
         options = ""
         const now = placeOf(i), again = () => all.find(o => o.key === i.key)

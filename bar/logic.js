@@ -6,6 +6,10 @@
 // The compositor gives the address of a closed window to the next one: not enough to tell them apart.
 function identity(w) { return w.address + "/" + (w.stableId || w.initialClass || "") }
 function hovering(w) { return (w.tags || []).some(t => /^hover\*?$/.test(t)) }
+// Over the bar by hand: pinned only to be drawn above the pages of the bar, which are. The others that are pinned stay in
+// front of every page.
+function over(w) { return (w.tags || []).some(t => /^over\*?$/.test(t)) }
+function fixed(w) { return !!w.pinned && !over(w) }
 function born(w) { return (w.tags || []).some(t => /^born\*?$/.test(t)) }
 // Windows without tabs are named after the extension that made them: ours are pages like the others.
 let own = ""
@@ -24,42 +28,60 @@ function docked(c) { return !!c && (c.tags || []).some(t => t.replace(/\*$/, "")
 function bends(c) { return !!c && !c.xwayland && (isChrome(c) || /^foot(client)?$/i.test(c.class || "")) }
 // Minutes and seconds, hours when there are some.
 function clock(s) { s = Math.max(0, Math.floor(s || 0)); const two = n => String(n).padStart(2, "0"), h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60; return h ? h + ":" + two(m) + ":" + two(s % 60) : m + ":" + two(s % 60) }
-// Where each row of the bar is. One under the other, or two on each line, read from left to right: pages shown together have
-// lines of their own, and one that stays alone has the whole line. What a row unfolds (its choices, its controls, its page)
-// is as wide as the bar, under the line: no row ever changes its place on the line because of it.
+// Where each row of the bar is: in one column, or in two that are filled from left to right, always the one with fewer rows.
+// Pages shown together are one block, in one column. What a row unfolds (its choices, its controls) is under it and as wide
+// as it is; it is not counted, so that unfolding never sends a row to the other column. The pages of the bar are as wide as
+// the bar: each under its row, or under both rows when these share a line.
+function blockOf(i) { return i.block && !i.low ? i.view : null }
 function lines(items, two, width, row, gap, at, extra, page) {
-    const rows = {}, group = i => i.block ? i.view : null, half = at(width / 2)
-    let y = 0, count = 0
-    for (let n = 0; n < items.length; count++) {
-        const a = items[n], b = two && items[n + 1] && group(a) === group(items[n + 1]) ? items[n + 1] : null, line = b ? [a, b] : [a]
-        const next = items[n + line.length], down = group(a) !== null && !!next && group(next) === group(a)
-        let under = row
-        line.forEach((i, k) => {
-            const e = extra(i)
-            rows[i.key] = {x: k ? half : 0, y: y, w: !b ? width : k ? width - half : half, second: k > 0, cut: !!b && !k && group(a) === null, down: down, more: under, extra: e, page: 0, tall: 0}
-            under += e
-        })
-        let above = false
-        for (const i of line) {
-            const p = page(i)
-            if (p <= 0) continue
-            if (above) under += gap
-            rows[i.key].page = under; rows[i.key].tall = p; under += p; above = true
+    const rows = {}, half = at(width / 2), y = [0, 0], count = [0, 0]
+    two = two && items.length > 1
+    for (let n = 0; n < items.length;) {
+        const c = two && count[1] < count[0] ? 1 : 0, block = blockOf(items[n])
+        let more = true
+        while (more) {
+            const i = items[n++], r = rows[i.key] = {x: c ? half : 0, y: y[c], w: !two ? width : c ? width - half : half, cut: two && !c, second: false, extra: extra(i), fill: 0, page: 0, tall: 0}
+            more = r.down = block !== null && n < items.length && blockOf(items[n]) === block
+            y[c] += row + r.extra; count[c]++
+            if (!two && page(i) > 0) { r.page = row + r.extra; r.tall = page(i); y[0] += r.tall }
         }
-        y += under; n += line.length
     }
-    return {rows: rows, height: y, count: count}
+    let end = Math.max(y[0], y[1])
+    const open = two ? items.filter(i => page(i) > 0) : []
+    if (open.length) for (const i of items) { const r = rows[i.key]; r.fill = end - r.y - row - r.extra }
+    open.forEach((i, k) => {
+        const r = rows[i.key]
+        if (k) end += gap
+        r.page = end - r.y; r.tall = page(i); r.second = k > 0; end += r.tall
+    })
+    return {rows: rows, height: end, count: Math.max(count[0], count[1])}
 }
-// The row under a point, and how far it is in it: from left to right with two on a line, from top to bottom otherwise.
-function under(lay, items, two, width, row, x, y) {
+// The row under a point, and how far down it is in it.
+function under(lay, items, width, row, x, y) {
     x = Math.max(0, Math.min(width - 1, x))
     for (let n = 0; n < items.length; n++) {
         const r = lay.rows[items[n].key]
         if (!r) continue
-        if (y >= r.y && y < r.y + row && x >= r.x && x < r.x + r.w) return {index: n, part: two ? (x - r.x) / r.w : (y - r.y) / row}
-        if (y >= r.y + r.more && y < r.y + r.more + r.extra || r.tall && y >= r.y + r.page && y < r.y + r.page + r.tall) return {index: n, part: 1}
+        if (y >= r.y && y < r.y + row + r.extra && x >= r.x && x < r.x + r.w) return {index: n, part: (y - r.y) / (row + r.extra)}
+        if (r.tall && y >= r.y + r.page && y < r.y + r.page + r.tall) return {index: n, part: 1}
     }
     return null
+}
+// With two columns a row that is dropped takes the place under the pointer: which one, and before which row of the list.
+function landing(items, key, width, row, at, extra, x, y) {
+    const rest = items.filter(i => i.key !== key), half = at(width / 2), side = x >= half ? 1 : 0, top = [0, 0], count = [0, 0]
+    let best = null
+    const offer = index => {
+        const c = count[1] < count[0] ? 1 : 0, far = (c === side ? 0 : 1e6) + Math.abs(top[c] + row / 2 - y)
+        if (!best || far < best.far) best = {far: far, index: index, x: c ? half : 0, y: top[c], w: c ? width - half : half}
+        return c
+    }
+    for (let n = 0; n < rest.length;) {
+        const c = offer(items.indexOf(rest[n])), block = blockOf(rest[n])
+        do { top[c] += row + extra(rest[n]); count[c]++; n++ } while (n < rest.length && block !== null && blockOf(rest[n]) === block)
+    }
+    offer(items.length)
+    return best
 }
 // Heights of the pages of the bar, {key, want, least, kind}, in a room shared with the list. An ordinary page ("loose") gives
 // way first, so that five lines of the list stay (four with two tabs on each); then a video or a game ("firm"), down to three lines (two), at the price of black
@@ -176,7 +198,7 @@ function buildItems(tabs, clients, map, order) {
         return {key: "t" + t.id, kind: "tab", id: t.id, windowId: t.windowId, address: w ? w.address : "", title: t.title || "New tab", url: t.url || "", icon: t.favIconUrl || "",
             audible: !!t.audible, muted: !!t.muted, sound: t.sound || null, discarded: !!t.discarded, paneActive: !!t.paneActive,
             x: w ? w.at[0] * 10000 + w.at[1] : 0,
-            hover: hover, kept: hover && !!w.pinned,
+            hover: hover, kept: hover && fixed(w),
             view: shown && !hover && panes[w.workspace.id] > 1 ? w.workspace.id : null,
             shown: shown && (w.workspace.id === view || (hover || docked(w)) && !!w.pinned), active: shown && !!focused && w.address === focused.address}
     })
@@ -185,7 +207,7 @@ function buildItems(tabs, clients, map, order) {
     for (const c of clients) {
         if (isChrome(c) && (!known || mapped.includes(c.address) || !tabs.length)) continue
         items.push({key: "w" + c.address, kind: "window", address: c.address, app: c.class || "", title: c.title || c.class || "?", x: c.at[0] * 10000 + c.at[1],
-            hover: hovering(c), born: born(c), kept: hovering(c) && !!c.pinned,
+            hover: hovering(c), born: born(c), kept: hovering(c) && fixed(c),
             view: !c.floating && panes[c.workspace.id] > 1 ? c.workspace.id : null,
             shown: c.workspace.id === view || (hovering(c) || docked(c)) && !!c.pinned, active: !!focused && c.address === focused.address})
     }
@@ -559,17 +581,19 @@ function floatBox(area, at, box) {
     const x = box ? box[0] : at ? at.x - w / 2 : area.x + (area.w - w) / 2, y = box ? box[1] : at ? at.y + 6 : area.y + (area.h - h) / 2
     return keepInside(area, Math.round(x), Math.round(y), w, h)
 }
-// The top edge stays on screen, with enough of the page to take it back.
+// All of it inside an area, made smaller when it is larger than that.
 function keepInside(area, x, y, w, h) {
-    return {x: Math.max(area.x, Math.min(area.x + area.w - 80, x)), y: Math.max(area.y + 8, Math.min(area.y + area.h - 40, y)), w: w, h: h}
+    w = Math.min(w, area.w); h = Math.min(h, area.h)
+    return {x: Math.max(area.x, Math.min(area.x + area.w - w, x)), y: Math.max(area.y, Math.min(area.y + area.h - h, y)), w: w, h: h}
 }
 
-// Where a window that is partly under the bar goes; nothing when it is well placed. One that had put itself in the
-// middle of the whole screen (`mid`) goes to the middle of the room that is left.
-function aside(area, mid, at, size) {
-    if (at[0] >= area.x) return null
+// Where a floating window that is badly placed goes; nothing when it is well placed. It stays in `area`, the room beside
+// the bar; one that had put itself in the middle of the whole screen (`mid`) goes to the middle of that room.
+// screen: for one that was put over the bar by hand, the whole screen.
+function aside(area, mid, at, size, screen) {
     const w = Math.min(size[0], area.w), centred = Math.abs(at[0] + size[0] / 2 - mid) < 3
-    return {x: Math.round(centred ? area.x + (area.w - w) / 2 : area.x), y: at[1], w: w, h: size[1]}
+    const b = screen ? keepInside(screen, at[0], at[1], size[0], size[1]) : keepInside(area, at[0] < area.x && centred ? Math.round(area.x + (area.w - w) / 2) : at[0], at[1], size[0], size[1])
+    return b.x === at[0] && b.y === at[1] && b.w === size[0] && b.h === size[1] ? null : b
 }
 
 // ---- Battery -------------------------------------------------------------------------
@@ -616,10 +640,10 @@ function ago(ms) {
 // A floating page pulled by one of its corners ("lt", "rt", "lb", "rb"): the opposite corner stays.
 function stretched(area, g, corner, dx, dy) {
     const left = corner.includes("l"), top = corner.includes("t"), right = g.x + g.w, bottom = g.y + g.h
-    const w = Math.max(260, left ? Math.min(g.w - dx, right - area.x - 8) : g.w + dx), h = Math.max(140, top ? Math.min(g.h - dy, bottom - area.y - 8) : g.h + dy)
+    const w = Math.max(260, left ? Math.min(g.w - dx, right - area.x) : Math.min(g.w + dx, area.x + area.w - g.x)), h = Math.max(140, top ? Math.min(g.h - dy, bottom - area.y) : Math.min(g.h + dy, area.y + area.h - g.y))
     return {x: left ? right - w : g.x, y: top ? bottom - h : g.y, w: w, h: h}
 }
-function within(c, x, y, margin) { return x >= c.at[0] - margin && y >= c.at[1] - margin && x < c.at[0] + c.size[0] + margin && y < c.at[1] + c.size[1] + margin }
+function within(c, x, y, margin, head) { return x >= c.at[0] - margin && y >= c.at[1] - (head || margin) && x < c.at[0] + c.size[0] + margin && y < c.at[1] + c.size[1] + margin }
 
 // ---- Sound of each application -------------------------------------------------------
 function letters(text) { return plainText(text || "").replace(/[^a-z0-9]+/g, " ").trim() }
