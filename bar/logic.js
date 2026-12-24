@@ -56,6 +56,15 @@ function lines(items, two, width, row, gap, at, extra, page) {
     })
     return {rows: rows, height: end, count: Math.max(count[0], count[1])}
 }
+// The stack of the bar: its rows as in the list, then the one page that is shown, under them all. `top`: what separates it
+// from the list. With two columns, a last row that is alone on its line takes all of it.
+function stack(items, two, width, row, gap, at, extra, tall, top) {
+    const lay = lines(items, two, width, row, gap, at, extra, () => 0), last = items.length ? lay.rows[items[items.length - 1].key] : null
+    if (last && last.cut && last.y + row + last.extra >= lay.height && items.every(i => lay.rows[i.key] === last || lay.rows[i.key].y < last.y)) { last.w = width; last.cut = false }
+    for (const k in lay.rows) lay.rows[k].y += top
+    lay.page = top + lay.height; lay.tall = items.length ? tall : 0; lay.height = items.length ? lay.page + lay.tall : 0
+    return lay
+}
 // The row under a point, and how far down it is in it.
 function under(lay, items, width, row, x, y) {
     x = Math.max(0, Math.min(width - 1, x))
@@ -229,12 +238,12 @@ function buildItems(tabs, clients, map, order) {
 // The four places a page can have, drawn: the parts of the screen as "x,y,w,h" from 0 to 1, its own one with a star.
 // The bar is one of these parts, always at the top left: a page can go under it as well as beside another one.
 // The places a page can have, as in the small maps of the list. The bar is only drawn where it matters.
-var shapes = {alone: "0,0,1,1*", beside: "0,0,.5,1 .5,0,.5,1*", left: "0,0,.5,1* .5,0,.5,1", below: "0,0,1,.5 0,.5,1,.5*", above: "0,0,1,.5* 0,.5,1,.5", float: "0,0,1,1 .22,.24,.56,.52*", bar: "0,0,.28,.5 .28,0,.72,1 0,.5,.28,.5*", upper: "0,0,.28,.3 .28,0,.72,1 0,.3,.28,.35* 0,.65,.28,.35", lower: "0,0,.28,.3 .28,0,.72,1 0,.3,.28,.35 0,.65,.28,.35*"}
+var shapes = {alone: "0,0,1,1*", beside: "0,0,.5,1 .5,0,.5,1*", left: "0,0,.5,1* .5,0,.5,1", below: "0,0,1,.5 0,.5,1,.5*", above: "0,0,1,.5* 0,.5,1,.5", float: "0,0,1,1 .22,.24,.56,.52*", bar: "0,0,.28,.5 .28,0,.72,1 0,.5,.28,.5*"}
 // Where a row is on the screen, drawn the same way, for a page shown together with others, one that floats and the one
 // at the bottom of the bar. Nothing for the rest.
 // low: the pages shown in the bar, from top to bottom.
-function sketch(item, clients, low) {
-    if (item.low) return !low || low.length !== 2 ? shapes.bar : low[0].key === item.key ? shapes.upper : shapes.lower
+function sketch(item, clients) {
+    if (item.low) return ""
     if (item.hover) return shapes.float
     if (item.view === null || item.view === undefined) return ""
     const panes = clients.filter(c => c.workspace.id === item.view && !c.floating && c.mapped !== false && c.size)
@@ -544,6 +553,7 @@ function snapshot(items, homes, clients) {
         if (i.kind === "tab") r.url = i.url; else r.app = i.app
         if (i.locked) r.pin = true
         if (i.low) r.low = i.low
+        if (i.low && i.front) r.front = true
         if (i.lowWide) r.lowWide = i.lowWide
         if (i.deck) r.deck = true
         const own = byAddress[i.address]

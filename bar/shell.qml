@@ -69,7 +69,12 @@ ShellRoot {
     // Below the list: at the bottom of the bar.
     property bool overLow: false
     // The page of the bar whose place it would take there, once there are two.
-    property var overWhom: null
+    // The row under the pointer; pages shown together light up together.
+    property string overRow: ""
+    readonly property var overView: { const i = overRow && !drag ? items.find(i => i.key === overRow) : null; return i ? Logic.blockOf(i) : null }
+    // Among the pages of the bar: before which one it is dropped, and the line that says it.
+    property int lowIndex: -1
+    property var lowMark: null
     // Rows are text only; pictures are for the folded bar, where there is no text. (true shows both)
     property bool rowIcons: false
     readonly property bool pictured: rowIcons || !expanded
@@ -410,6 +415,7 @@ ShellRoot {
     Timer { id: remember; interval: 2000; onTriggered: root.keep() }
     function note() {
         if (starting || closing || !settingsLoaded) return
+        for (const i of all) i.front = !!i.low && !!lowFront && i.key === lowFront.key
         const text = JSON.stringify({session: session, space: space, active: lastActive, map: chromeMap, rows: Logic.snapshot(all, homeOf, windows).concat(online ? [] : waiting)})
         if (text !== pending) { pending = text; remember.restart() }
     }
@@ -451,7 +457,7 @@ ShellRoot {
             if (!root.online && root.waiting.some(r => r.kind === "tab") && interval !== 6000) { restart(); return }
             root.pairs = Logic.joins(root.placed)
             root.refloat = Object.keys(root.placed).filter(k => root.placed[k].hover).map(k => ({key: k, box: root.placed[k].hover, kept: !!root.placed[k].kept}))
-            root.relow = Object.keys(root.placed).filter(k => root.placed[k].low).slice(0, root.lowLimit).map(k => ({key: k, height: root.placed[k].low, wide: root.placed[k].lowWide || 0}))
+            root.relow = Object.keys(root.placed).filter(k => root.placed[k].low).map(k => ({key: k, height: root.placed[k].low, wide: root.placed[k].lowWide || 0, front: !!root.placed[k].front})).sort((a, b) => a.front - b.front)
             const last = Object.keys(root.placed).find(k => root.placed[k].key === root.wanted)
             root.wanted = last || ""
             const lost = root.waiting.filter(r => (r.pin || r.low) && r.kind === "tab")
@@ -478,7 +484,7 @@ ShellRoot {
                 root.refloat = root.refloat.slice(1)
                 if (page && !page.hover) { root.floatOut(page, null, f.box, f.kept); return restart() }
             }
-            while (root.relow.length) { const l = root.relow[0], page = root.all.find(i => i.key === l.key); root.relow = root.relow.slice(1); if (page && !page.hover && !page.low) { root.lowPut(page, l.height, null, l.wide); return restart() } }
+            while (root.relow.length) { const l = root.relow[0], page = root.all.find(i => i.key === l.key); root.relow = root.relow.slice(1); if (page && !page.hover && !page.low) { root.lowPut(page, l.height, -1, l.wide); return restart() } }
             const item = root.all.find(i => i.key === root.wanted && !i.hover)
             root.wanted = ""
             if (item) root.open(item)
@@ -497,8 +503,8 @@ ShellRoot {
         if (item.hover) return showFloat(item)
         if (item.kind === "gap") return openGap(item.key)
         page = ""; endEdit()
-        // The page at the bottom is already on the screen: only the keyboard goes to it.
-        if (item.low) { if (!expanded) toggle(); if (valid(item.address)) { dispatch([focusCall(item.address)]); expect(item) } return }
+        // In the bar: it takes the place of the page that was shown there, and the keyboard goes to it.
+        if (item.low) { if (!expanded) toggle(); lowKey = item.key; lowPlace(); if (valid(item.address)) { dispatch([focusCall(item.address)]); expect(item) } return }
         gapAt = ""
         if (spaces.length > 1 && homeOf[item.key] && homeOf[item.key] !== space) { space = homeOf[item.key]; spaceHold.restart() }
         blank = false
@@ -659,10 +665,10 @@ ShellRoot {
     // From 440 on, what a row unfolds takes fewer lines.
     function flatRow(i) { return (broad && (i.low ? glued : listed).length > 1 ? Px.at(lowWide / 2) : lowWide) >= 440 }
     readonly property var listLay: Logic.lines(listed, broad, list.width, rowHeight, Px.gap, Px.at, unfolds, () => 0)
-    readonly property var glueLay: Logic.lines(glued, broad, glue.width, rowHeight, Px.gap, Px.at, unfolds, lowTall)
+    readonly property var glueLay: glueWith(unfolds, lowFront ? lowTall(lowFront) : 0)
+    function glueWith(extra, tall) { return Logic.stack(glued, broad, glue.width, rowHeight, Px.gap, Px.at, extra, tall, Px.at(5)) }
     readonly property var nowhere: ({x: 0, y: 0, w: 0, second: false, cut: false, down: false, extra: 0, fill: 0, page: 0, tall: 0})
     function rowAt(x, y) { return Logic.under(listLay, listed, list.width, rowHeight, x, y + list.contentY) }
-    function gluedAt(x, y) { const at = Logic.under(glueLay, glued, glue.width, rowHeight, x, y - bottom.y - glue.y + glue.contentY); return at ? at.index : -1 }
     function scrollTo(y) { list.contentY = Px.at(Math.max(0, Math.min(list.contentHeight - list.height, y))) }
     function reveal(key) {
         const r = listLay.rows[key]
@@ -842,7 +848,8 @@ ShellRoot {
     Timer { interval: 8; repeat: true; running: !!root.grab; onTriggered: if (!root.grabAsked) { root.grabAsked = true; root.pointer((x, y) => { root.grabAsked = false; if (root.grab) root.grabStep(x, y) }) } }
 
     // ---- Pages shown in the bar --------------------------------------------------------
-    // Any page or window, and the real one: it is laid under a hole of the bar, below its title, and stays on the screen
+    // A stack of rows like the list, and one page at a time under them; the others wait out of sight and go on playing.
+    // Any page or window, and the real one: it is laid under a hole of the bar, below the titles, and stays on the screen
     // whatever is open beside the bar. The bar only decides where the holes are; what is inside belongs to the window.
     // {key: {height, shape, fill}}. height: as pulled by hand, or 0. shape: height for a width of 1, of what keeps its own
     // (a game, a player). fill: a video or a game on the full screen of its page, width for a height of 1, or 0: the
@@ -862,8 +869,26 @@ ShellRoot {
         lows = l
     }
     // The room is shared by Logic.heights: nothing is ever drawn over something else.
-    readonly property var lowPlan: Logic.heights(glued.map(i => ({key: i.key, want: lowOwn(i), least: lowLeast(i), kind: !lows[i.key] ? "" : lowHand(lows[i.key]) ? "hand" : lowFirm(i) ? "firm" : "loose"})).filter(p => p.want > 0),
-        body.height - sheet.others - titlesTall, listLay.count, rowHeight, broad)
+    // Each one as if it were the one shown: it waits at the size it will have, and nothing moves in it when it comes.
+    readonly property var lowPlan: {
+        const h = {}, room = body.height - sheet.others - titlesTall
+        for (const i of glued) {
+            const p = {key: i.key, want: lowOwn(i), least: lowLeast(i), kind: !lows[i.key] ? "" : lowHand(lows[i.key]) ? "hand" : lowFirm(i) ? "firm" : "loose"}
+            if (p.want > 0) Object.assign(h, Logic.heights([p], room, listLay.count, rowHeight, broad))
+        }
+        return h
+    }
+    // The page that is shown: the last one asked for; once it is gone, the one that took its place among the rows. After the
+    // bar alone was restarted, the one that is on the screen.
+    property string lowKey: ""
+    onLowKeyChanged: Qt.callLater(note)
+    property var lowLast: ({spot: 0})
+    readonly property var lowFront: glued.find(i => i.key === lowKey) || lowKey === "" && glued.find(i => (winOf(i) || {}).pinned) || glued[Math.max(0, Math.min(lowLast.spot, glued.length - 1))] || null
+    onLowFrontChanged: { if (lowFront) { lowLast.spot = glued.indexOf(lowFront); if (lowKey !== lowFront.key) Qt.callLater(lowKeep) } lowSoon.start() }
+    function lowKeep() { if (lowFront) lowKey = lowFront.key }
+    // Ordinary pages share the height set by hand, so that the rows do not move from one to the other. What has a shape of its own keeps it.
+    function lowShaped(i) { return !!lows[i.key] && lows[i.key].fill > 0 || !Logic.bends(winOf(i)) }
+    function lowSize(height) { const values = {}; for (const i of lowShaped(lowFront) ? [lowFront] : glued.filter(i => !lowShaped(i))) values[i.key] = height; lowHeights(values) }
     function lowWant(i) { return Px.at(lowPlan[i.key] || 0) }
     function lowFirm(i) { const l = lows[i.key]; return lowHand(l) || l.fill > 0 || !Logic.bends(winOf(i)) }
     function lowOwn(i) {
@@ -875,27 +900,23 @@ ShellRoot {
     // Their rows are at the bottom of the bar, each with its page: one does not go without the other. The pages close
     // for a panel or for the choices when these need the room; the titles stay.
     readonly property var glued: items.filter(i => i.low)
-    // In a wide bar their titles share one line, and the pages follow: the one on the left is above.
-    readonly property real titlesTall: !glued.length ? 0 : broad && glued.length === 2 ? rowHeight + Px.gap + Math.max(deckTall(glued[0]), deckTall(glued[1])) : glued.reduce((s, i) => s + rowHeight + deckTall(i), 0)
-    readonly property real gluedTall: !glued.length ? 0 : (broad && glued.length === 2 ? rowHeight + Px.gap + Math.max(unfolds(glued[0]), unfolds(glued[1])) : glued.reduce((s, i) => s + rowHeight + unfolds(i), 0)) + glued.reduce((s, i) => s + lowWant(i), 0)
+    readonly property real titlesTall: glued.length ? glueWith(deckTall, 0).height : 0
+    readonly property real gluedTall: glued.length ? glueWith(unfolds, 0).height + lowWant(lowFront) : 0
     readonly property bool glueRoom: choosing ? body.height - sheet.others - gluedTall > 240 : page === "" || sheet.wanted <= sheet.space - gluedTall - Px.gap * 2
     function lowTall(i) { return glueRoom ? lowWant(i) : 0 }
     // Where each page is, in the bar: y and h all of it, from and to what the list lets see of it, edge where it is pulled.
     readonly property real glueTop: body.y + bottom.y + glue.y
     readonly property var spots: {
-        const out = [], top = glueTop
-        if (glue.visible) for (const i of glued) {
-            const r = glueLay.rows[i.key]
-            if (!r || !r.tall) continue
-            const y = top - glue.contentY + r.y, at = y + r.page - Px.gap
-            out.push({key: i.key, address: i.address, edge: r.second ? at : y, bare: r.second, y: at, h: r.tall, from: Math.max(at, top), to: Math.min(at + r.tall, top + glue.height)})
-        }
-        return out
+        if (!glue.visible || !lowFront || !glueLay.tall) return []
+        const top = glueTop, y = top - glue.contentY, at = y + glueLay.page - Px.gap
+        return [{key: lowFront.key, address: lowFront.address, edge: y, y: at, h: glueLay.tall, from: Math.max(at, top), to: Math.min(at + glueLay.tall, top + glue.height)}]
     }
     readonly property var holes: spots.filter(s => s.to - s.from >= 1)
     // What the bar paints behind everything: all of it but the holes.
     readonly property var walls: { const out = []; let y = 0; for (const h of holes) { out.push({y: y, h: h.from - y}); y = h.to } out.push({y: y, h: panel.height - y}); return out }
     onSpotsChanged: lowSoon.start()
+    // The same place for one that waits: all of them end at the bottom of the bar.
+    function lowWait(i) { const s = spots[0], h = lowWant(i); return s && h > 0 && !(winOf(i) || {}).xwayland ? {y: s.y + s.h - h, h: h} : null }
     onExpandedChanged: lowSoon.start()
     Timer { id: lowSoon; interval: 16; onTriggered: root.lowPlace() }
     // Where the window goes: a little larger than the hole when the zoom gives fractions, never smaller.
@@ -910,16 +931,17 @@ ShellRoot {
     // The last box asked for each window.
     property var lowPlaced: ({})
     onFocusedChanged: lowSoon.start()
+    // A Chrome window without tabs has nothing to hide: told that it is full screen, it would only show its warning and its round cross.
     function dock(address) {
         const a = win(address), w = windows.find(c => c.address === address)
         delete lowPlaced[address]
-        dispatch(['hl.dsp.window.tag({tag="+low",' + a + '})', 'hl.dsp.window.float({action="enable",' + a + '})'].concat(w && Logic.isChrome(w) ? ['hl.dsp.window.fullscreen_state({internal=0,client=2,action="set",' + a + '})'] : []))
+        dispatch(['hl.dsp.window.tag({tag="+low",' + a + '})', 'hl.dsp.window.float({action="enable",' + a + '})'].concat(w && Logic.isChrome(w) && !Logic.small(w) ? ['hl.dsp.window.fullscreen_state({internal=0,client=2,action="set",' + a + '})'] : []))
         change(address, {tags: ["low"], floating: true, pinned: false})
     }
     function lowPlace() {
         // A folded bar has no room for them, a full screen page no place: they wait out of sight, and go on playing.
         const hide = !expanded || windows.some(c => c.fullscreen > 1 && !Logic.docked(c) && focused && c.workspace.id === focused.workspace.id)
-        const calls = [], after = []
+        const calls = [], gone = [], after = []
         for (const i of all) {
             const w = i.low ? winOf(i) : null
             if (!w || !Logic.docked(w)) continue
@@ -928,14 +950,16 @@ ShellRoot {
                 if (!away) { calls.push('hl.dsp.window.pin({action="disable",' + a + '})', moveCall(w.address, '"special:low"', false)); after.push([w.address, {pinned: false, workspace: {id: -97, name: "special:low"}}]) }
                 continue
             }
-            const b = s ? lowBox(s) : null, text = b ? [b.x, b.y, b.w, b.h].join() : ""
+            const front = !!lowFront && i.key === lowFront.key, place = front ? s : sizing || lowPulled ? null : lowWait(i), b = place ? lowBox(place) : null, text = b ? [b.x, b.y, b.w, b.h].join() : ""
             // (an old program follows the edge of the bar once it is let go: each new size makes it jump)
             if (b && text !== lowPlaced[w.address] && !(w.xwayland && (sizing || lowPulled))) {
                 if (w.xwayland) { lowAsked[w.address] = Date.now(); delete lowBack[w.address]; lowWatch.left = 30; lowWatch.restart() }
                 calls.push('hl.dsp.window.resize({x=' + b.w + ',y=' + b.h + ',' + a + '})', 'hl.dsp.window.move({x=' + b.x + ',y=' + b.y + ',' + a + '})'); lowPlaced[w.address] = text }
+            // The one that comes is on the screen before the other one leaves.
+            if (!front) { if (!away) { gone.push('hl.dsp.window.pin({action="disable",' + a + '})', moveCall(w.address, '"special:low"', false)); after.push([w.address, {pinned: false, workspace: {id: -97, name: "special:low"}}]) } continue }
             if (away || !w.pinned) { calls.push(moveCall(w.address, '"+0"', false), 'hl.dsp.window.pin({action="enable",' + a + '})'); after.push([w.address, {pinned: true, workspace: away && focused ? focused.workspace : w.workspace}]) }
         }
-        if (calls.length) dispatch(calls)
+        if (calls.length || gone.length) dispatch(calls.concat(gone))
         for (const c of after) change(c[0], c[1])
     }
     // An old kind of window (X11, every Windows game) may answer a new size by moving itself, often to the middle of the
@@ -950,26 +974,18 @@ ShellRoot {
     // as long as they are in the bar: their page, and the bar itself, are never smaller.
     property var lowFloor: ({})
     property var lowAsked: ({})
-    readonly property real lowNeed: glued.reduce((m, i) => Math.max(m, (lowFloor[i.address] || {w: 0}).w), 0)
+    readonly property real lowNeed: lowFront ? (lowFloor[lowFront.address] || {w: 0}).w : 0
     function lowLeast(i) { return Math.max(60, i && lowFloor[i.address] ? lowFloor[i.address].h : 0) }
     function lowLearn(w, b) {
         const was = lowFloor[w.address] || {w: 0, h: 0}, by = Math.max(0, w.size[1] - b.h)
         lowFloor = Object.assign({}, lowFloor, {[w.address]: {w: w.size[0] > b.w + 1 ? w.size[0] + Px.gap : was.w, h: by > 1 ? w.size[1] : was.h}})
-        // Heights set by hand: the other page gives what this one takes.
-        const other = glued.find(i => i.address !== w.address), mine = glued.find(i => i.address === w.address)
-        if (by > 1 && other && mine && lowHand(lows[other.key]) && lowHand(lows[mine.key])) lowHeights({[mine.key]: w.size[1], [other.key]: Math.max(lowLeast(other), lows[other.key].height - by)})
-    }
-    // A game takes its new size once the handle is let go: until then it stays under the other one.
-    function lowOver() {
-        const old = spots.filter(s => (windows.find(w => w.address === s.address) || {}).xwayland)
-        if (old.length) dispatch(spots.filter(s => !old.includes(s)).map(s => 'hl.dsp.window.alter_zorder({mode="top",' + win(s.address) + '})'))
     }
     function lowSettle() {
         const calls = []
         for (const s of spots) {
             const w = windows.find(w => w.address === s.address), b = lowBox(s)
             if (!w || !w.xwayland || !w.pinned || sizing || lowPulled || lowPlaced[w.address] !== [b.x, b.y, b.w, b.h].join()) continue
-            if (lowBigger(w, b)) { if (Date.now() - (lowAsked[w.address] || 0) > 700) { lowLearn(w, b); continue } else lowOver() }
+            if (lowBigger(w, b) && Date.now() - (lowAsked[w.address] || 0) > 700) { lowLearn(w, b); continue }
             if (lowThere(w, b)) continue
             // One that insists is left alone after a while.
             const t = lowBack[w.address] || {n: 0, at: 0}, now = Date.now(), n = now - t.at > 5000 ? 1 : t.n + 1
@@ -1005,31 +1021,23 @@ ShellRoot {
         property var asked: null
         stdout: StdioCollector { onStreamFinished: { const u = lowFrame.asked, s = Number(text), own = u.box.w / u.box.h; root.lowRead = Object.assign({}, root.lowRead, {[u.address]: u.title}); if (s > .1 && Math.abs(s - own) > own * .02) root.lowSet(u.key, {shape: 1 / s}) } }
     }
-    // Two at most: a third one takes the place of the one said, or of the one that is there for the longest time, which goes
-    // where the new one was, in the list or on the screen.
-    readonly property int lowLimit: 2
-    function lowOldest() { const k = Object.keys(lows).find(k => glued.some(i => i.key === k)); return glued.find(i => i.key === k) || null }
+    // At the end of the stack, or before the one at `at`; -1: where the order of the rows has it. It is the one shown.
     // height and wide: as it was set by hand, and the width of the bar then.
-    function lowPut(item, height, other, wide) {
+    function lowPut(item, height, at, wide) {
         if (!item || item.kind === "gap" || item.born || item.low || detaching) return
-        if (glued.length < lowLimit) return lowInto(item, height, null, true, wide)
-        const out = glued.find(i => i.key === other) || lowOldest(), now = backItem(), front = item.shown || !now ? out.key : now.key, first = glued[0].key === out.key
-        order = order.map(k => k === item.key ? out.key : k === out.key ? item.key : k)
-        lowEnd(out, () => { const again = all.find(i => i.key === item.key); if (again) lowInto(again, height, front, first, wide) })
-    }
-    // Above the one that is already there, which does not move, or below it.
-    function lowInto(item, height, front, first, wide) {
         page = ""; endEdit()
-        const now = front ? all.find(i => i.key === front) : backItem()
+        const now = backItem(), next = at >= 0 && glued[at] ? glued[at].key : "", keep = at === -1
         const behind = now && now.key !== item.key ? now : lastItem(item.key) || pages.find(i => i.key !== item.key)
-        const seen = item.shown || !!front, was = winOf(item)
+        const seen = item.shown, was = winOf(item)
         const shape = was && !Logic.bends(was) ? !was.floating ? .5625 : Math.max(.2, Math.min(2, was.size[1] / Math.max(1, was.size[0]))) : .75
         if (item.kind === "tab") lowTabs[item.id] = true
         ownWindow(item, a => {
-            const fresh = a !== item.address
-            const there = glued.find(i => i.key !== item.key)
-            if (there) { order = order.filter(k => k !== item.key); order.splice(order.indexOf(there.key) + (first ? 0 : 1), 0, item.key) }
-            lows = Object.assign({}, lows, {[item.key]: {height: height > 1 ? height : 0, wide: height > 1 ? wide || lowWide : 0, shape: shape, fill: 0}})
+            const fresh = a !== item.address, others = glued.filter(i => i.key !== item.key), last = others[others.length - 1]
+            if (!keep && last) { order = order.filter(k => k !== item.key); order.splice(next && order.includes(next) ? order.indexOf(next) : order.indexOf(last.key) + 1, 0, item.key) }
+            const like = !(height > 1) && Logic.bends(was) && others.find(i => !lowShaped(i) && lowHand(lows[i.key]))
+            const tall = height > 1 ? height : like ? lows[like.key].height : 0
+            lowKey = item.key
+            lows = Object.assign({}, lows, {[item.key]: {height: tall, wide: tall ? height > 1 && wide || lowWide : 0, shape: shape, fill: 0}})
             lowHold.restart()
             if (item.hover) dispatch(['hl.dsp.window.pin({action="disable",' + win(a) + '})', 'hl.dsp.window.tag({tag="-hover",' + win(a) + '})'])
             if (!Logic.docked(windows.find(w => w.address === a))) dock(a)
@@ -1056,15 +1064,14 @@ ShellRoot {
         change(w.address, {tags: [], floating: false, pinned: false, workspace: {id: -1000 - parseInt(w.address.slice(-6), 16), name: ""}})
         done()
     }
-    function lowToggle() { const now = currentItem(), first = all.find(i => i.low); now && now.low ? lowEnd(now) : now ? lowPut(now) : first && open(first) }
+    function lowToggle() { const now = currentItem(), first = lowFront; now && now.low ? lowEnd(now) : now ? lowPut(now) : first && open(first) }
     // While one is being put down, the windows are still those from before.
     Timer { id: lowHold; interval: 600; onTriggered: root.refresh() }
     function lowFollow() {
         if (starting || detaching || lowHold.running) return
         // Still laid in the bar by the compositor (the bar was restarted, or the page was not recognised at once): shown again.
         const back = all.filter(i => !i.low && !i.hover && i.kind !== "gap" && Logic.docked(winOf(i)))
-        if (back.length) { const l = Object.assign({}, lows); for (const i of back) l[i.key] = {height: 0, shape: Logic.bends(winOf(i)) ? .75 : .5625, fill: 0}; lows = l; return Qt.callLater(refresh) }
-        if (glued.length > lowLimit) { const front = backItem(); return lowEnd(lowOldest(), () => { const b = front && all.find(i => i.key === front.key); if (b) open(b) }) }
+        if (back.length) { const l = Object.assign({}, lows); for (const i of back) { const p = relow.find(r => r.key === i.key) || {}, tall = p.height > 1 ? p.height : 0; l[i.key] = {height: tall, wide: tall ? p.wide || lowWide : 0, shape: Logic.bends(winOf(i)) ? .75 : .5625, fill: 0} } lows = l; return Qt.callLater(refresh) }
         for (const key of Object.keys(lows)) {
             const i = all.find(i => i.key === key)
             if (!i) { if (online || key[0] === "w") lowDrop(key); continue }
@@ -1073,7 +1080,11 @@ ShellRoot {
             if (i.kind === "tab" && !i.paneActive) return lowEnd(i)
             if (!Logic.docked(winOf(i))) dock(i.address)
         }
+        // One that waited got the keyboard without the bar (a program that calls): it is the one to show.
+        const called = expanded && focused && focused.workspace.name === "special:low" ? glued.find(i => i.address === focused.address) : null
+        if (called) { lowKey = called.key; dispatch(['hl.dsp.workspace.toggle_special("low")']) }
         lowPlace(); lowLook()
+        if (called) dispatch([focusCall(called.address)])
     }
     property var relow: []
 
@@ -1086,7 +1097,11 @@ ShellRoot {
         if (x !== undefined) dragX = x
         dragY = y; overSpace = over_ || ""
         overLow = !dragOut && !overSpace && y > list.height
-        overWhom = overLow && !drag.low && glued.length >= lowLimit ? glued[gluedAt(dragX, y)] || lowOldest() : null
+        if (overLow) {
+            const at = Logic.under(glueLay, glued, glue.width, rowHeight, dragX, y - bottom.y - glue.y + glue.contentY), r = at && glueLay.rows[glued[at.index].key], end = glued.length ? glueLay.rows[glued[glued.length - 1].key] : null, late = at && at.part >= .5
+            lowIndex = at ? at.index + (late ? 1 : 0) : glued.length
+            lowMark = r ? {x: r.x, y: r.y + (late ? rowHeight + r.extra : 0) - 1, w: r.w} : end ? {x: end.x, y: end.y + rowHeight + end.extra - 1, w: end.w} : null
+        } else lowMark = null
         if (dragOut || overLow) { hold.stop(); overKey = ""; mergeKey = ""; edgeScroll.stop(); return }
         const at = rowAt(dragX, y), over = at && listed[at.index], part = at ? at.part : 0
         // The edges of a row are the places before and after it.
@@ -1103,13 +1118,12 @@ ShellRoot {
         edgeScroll.running = (y < 20 && list.contentY > 0) || (y > list.height - 20 && list.contentY < list.contentHeight - list.height)
     }
     function dragEnd() {
-        const item = drag, target = items.find(i => i.key === mergeKey), index = dropIndex, rows = listed, to = overSpace, out = dragOut, down = overLow, whom = overWhom ? overWhom.key : "", leave = dropOut
+        const item = drag, target = items.find(i => i.key === mergeKey), index = dropIndex, rows = listed, to = overSpace, out = dragOut, down = overLow, below = lowIndex, leave = dropOut
         cancelDrag()
         if (down) {
-            // Among those at the bottom, before the one under the pointer; after them all from the list.
-            if (!item.low) { refresh(); return lowPut(items.find(i => i.key === item.key), 0, whom) }
-            const at = gluedAt(dragX, dragY), one = at >= 0 ? glued[at] : null
-            if (one && one.key !== item.key) order = Logic.moved(order, item.key, order.indexOf(one.key) + (glued.findIndex(i => i.key === item.key) < at ? 1 : 0))
+            if (!item.low) { refresh(); return lowPut(items.find(i => i.key === item.key), 0, below) }
+            const next = glued[below]
+            order = Logic.moved(order, item.key, next ? order.indexOf(next.key) : order.indexOf(glued[glued.length - 1].key) + 1)
             return refresh()
         }
         if (item.low && !out && !to) { order = Logic.moved(order, item.key, orderAt(index)); return lowEnd(item) }
@@ -1131,7 +1145,7 @@ ShellRoot {
         if (item.kind === "tab") setting("move_tab", {id: item.id, index: Logic.tabIndex(all, order, item)})
         refresh(); arrange()
     }
-    function cancelDrag() { drag = null; dragOut = null; overLow = false; overWhom = null; overSpace = ""; overKey = ""; mergeKey = ""; dropIndex = -1; hold.stop(); edgeScroll.stop() }
+    function cancelDrag() { drag = null; dragOut = null; overLow = false; lowIndex = -1; lowMark = null; overSpace = ""; overKey = ""; mergeKey = ""; dropIndex = -1; hold.stop(); edgeScroll.stop() }
     Timer { id: hold; interval: 500; onTriggered: root.mergeKey = root.overKey }
     Timer {
         id: edgeScroll; interval: 16; repeat: true
@@ -1702,14 +1716,13 @@ ShellRoot {
         // Its background leaves a hole where a page of the bar lies: seen and clicked through it.
         color: "transparent"
         mask: root.holes.length ? holed : null
-        // (its last pixels on the right, and where two of them meet, are handles)
+        // (its last pixels on the right are the handle)
         component Hole: Region {
             property int nth
             readonly property var one: root.holes[nth] || null
-            readonly property real over: one && one.bare ? 5 : 0
-            y: one ? Math.ceil(one.from) + over : 0; width: one ? Math.floor(root.lowWide) - 8 : 0; height: one ? Math.max(0, Math.floor(one.to) - Math.ceil(one.from) - over - (nth + 1 < root.holes.length ? 6 : 0)) : 0; intersection: Intersection.Subtract
+            y: one ? Math.ceil(one.from) : 0; width: one ? Math.floor(root.lowWide) - 8 : 0; height: one ? Math.max(0, Math.floor(one.to) - Math.ceil(one.from)) : 0; intersection: Intersection.Subtract
         }
-        Region { id: holed; width: panel.width; height: panel.height; Hole { nth: 0 } Hole { nth: 1 } }
+        Region { id: holed; width: panel.width; height: panel.height; Hole { nth: 0 } }
         Repeater { model: root.walls.length; delegate: Rectangle { required property int index; readonly property var one: root.walls[index] || {y: 0, h: 0}; y: one.y; width: panel.width; height: one.h; color: "#0b0b0e" } }
         Rectangle { visible: root.holes.length > 0; x: root.lowWide; width: Px.gap; height: parent.height; color: "#0b0b0e" }
         WlrLayershell.layer: root.covered ? WlrLayer.Bottom : WlrLayer.Top
@@ -1977,11 +1990,10 @@ ShellRoot {
                     readonly property real optionsTall: root.optionsTall(modelData)
                     readonly property bool asked: root.options === modelData.key
                     readonly property var sounding: root.heard.rows[modelData.key] || null
-                    readonly property string sketch: Logic.sketch(modelData, root.windows, root.glued)
+                    readonly property string sketch: Logic.sketch(modelData, root.windows)
                     // Without the line that ends it, unless its group goes on under it.
                     readonly property real bodyTall: height - (place.down ? 0 : Px.gap)
-                    readonly property color ground: modelData.active || here ? "#2b2b33" : over && !root.drag ? "#212127" : modelData.shown ? "#1e1e24" : vacant ? "transparent" : "#151519"
-                    z: place.tall ? 2 : 0
+                    readonly property color ground: modelData.active || here ? lit ? "#32323b" : "#2b2b33" : lit ? "#26262d" : modelData.shown ? "#1e1e24" : vacant ? "transparent" : "#151519"
                     opacity: dragged ? .35 : 1
                     acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
                     preventStealing: true
@@ -1999,7 +2011,8 @@ ShellRoot {
                         else if (!vacant && !modelData.born) root.options = root.options === modelData.key ? "" : modelData.key
                     }
                     onCanceled: root.cancelDrag()
-                    HoverHandler { id: hover }
+                    HoverHandler { id: hover; onHoveredChanged: if (hovered) root.overRow = row.modelData.key; else if (root.overRow === row.modelData.key) root.overRow = "" }
+                    readonly property bool lit: !root.drag && (over || root.overView !== null && Logic.blockOf(modelData) === root.overView)
                     // Where the page is, when it is not alone on the screen: a small map with its own part lit. A click
                     // on the map gives it the whole screen again.
                     MouseArea {
@@ -2014,7 +2027,7 @@ ShellRoot {
                                 required property var modelData
                                 x: Px.at(7 + modelData.x); y: Px.at((map.height - 18) / 2 + modelData.y); width: Px.at(modelData.w); height: Px.at(modelData.h)
                                 color: !modelData.mine ? "#44444d" : map.containsMouse || row.modelData.shown ? "#ffffff" : "#8b8b94"
-                                Rectangle { visible: modelData.mine && (!!row.modelData.low || row.modelData.hover); z: -1; anchors { fill: parent; margins: -Px.gap } color: "#151519" }
+                                Rectangle { visible: modelData.mine && row.modelData.hover; z: -1; anchors { fill: parent; margins: -Px.gap } color: "#151519" }
                             }
                         }
                     }
@@ -2069,7 +2082,7 @@ ShellRoot {
                         text: row.merging ? (row.vacant ? "Put it here" : root.drag && row.modelData.view !== null && root.drag.view === row.modelData.view ? "Exchange them" : "Show together") : row.vacant ? "Empty" : row.modelData.title
                         elide: Text.ElideRight; textFormat: Text.PlainText
                         font.pixelSize: 14
-                        color: row.modelData.shown || row.over || row.merging || row.here ? root.ink : row.vacant ? "#44444c" : row.modelData.discarded ? "#6b6b75" : "#b4b4bc"
+                        color: row.modelData.shown || row.lit || row.over || row.merging || row.here ? root.ink : row.vacant ? "#44444c" : row.modelData.discarded ? "#6b6b75" : "#b4b4bc"
                     }
                     Row {
                         id: tools
@@ -2207,9 +2220,9 @@ ShellRoot {
             // Where a row is dropped to be shown in the bar.
             Rectangle {
                 visible: !!root.drag && !root.drag.low; height: root.expanded ? Px.at(48) : 32; color: root.overLow ? "#3a3a42" : "#1c1c21"
-                Text { visible: root.expanded; anchors.centerIn: parent; width: Math.min(implicitWidth, parent.width - 16); elide: Text.ElideRight; textFormat: Text.PlainText; text: root.overWhom ? "In place of " + root.overWhom.title : "Show in the bar"; color: root.overLow ? "#ffffff" : "#a5a5ae"; font.pixelSize: 13 }
+                Text { visible: root.expanded; anchors.centerIn: parent; width: Math.min(implicitWidth, parent.width - 16); elide: Text.ElideRight; textFormat: Text.PlainText; text: "Show in the bar"; color: root.overLow ? "#ffffff" : "#a5a5ae"; font.pixelSize: 13 }
             }
-            // The pages shown in the bar, each under its row.
+            // The stack of the bar: its rows, and the page of the one that is chosen.
             Flickable {
                 id: glue
                 visible: root.glued.length > 0
@@ -2217,38 +2230,30 @@ ShellRoot {
                 height: Px.at(Math.min(root.glueLay.height, body.height - sheet.others))
                 clip: true; boundsBehavior: Flickable.StopAtBounds; interactive: contentHeight > height
                 Repeater { model: ScriptModel { values: root.glued; objectProp: "key" } delegate: rowOf }
+                Rectangle { readonly property var mark: root.lowMark; visible: !!mark; z: 3; x: mark ? mark.x : 0; y: mark ? mark.y : 0; width: mark ? mark.w : 0; height: 2; color: root.accent }
             }
             }
         }
         // Edge of the bar: drag to resize, normal size at 240, all the way left to fold it.
-        // The heights of the pages of the bar: the handle above the first one gives it the room of the list, the one between
-        // two takes from one for the other. Double click: their own shapes again.
-        Repeater {
-            model: root.glued.length
-            delegate: Sash {
-                id: pull
-                required property int index
-                readonly property var item: root.glued[index] || null
-                readonly property var spot: item && root.spots.find(s => s.key === item.key) || null
-                property var start: null
-                visible: !!spot && spot.edge >= root.glueTop - 1 && root.page === "" && !root.choosing && !root.drag; z: 2
-                vertical: false; mark: -1; width: root.lowWide - 9; height: 14; y: spot ? spot.edge - 6 : 0
-                onPressed: mouse => {
-                    const now = {}; for (const i of root.glued) if (root.lowTall(i)) now[i.key] = root.lowTall(i)
-                    const above = index > 0 ? root.glued[index - 1] : null, over = above ? above.key : ""
-                    start = {y: mapToItem(null, 0, mouse.y).y, own: now[item.key], least: root.lowLeast(item), over: over, tall: now[over] || 0, most: over ? (now[over] || 60) - root.lowLeast(above) : Math.max(0, list.height - Math.min(2, root.listLay.count) * root.rowHeight)}
-                    root.lowPulled = true; root.lowHeights(now); root.lowOver()
-                }
-                onPositionChanged: mouse => {
-                    if (!pressed || !start) return
-                    const by = Px.at(Math.max(start.least - start.own, Math.min(start.most, start.y - mapToItem(null, 0, mouse.y).y)))
-                    const next = {[item.key]: start.own + by}; if (start.over) next[start.over] = start.tall - by
-                    root.lowHeights(next)
-                }
-                onReleased: { root.lowPulled = false; inSight.restart(); root.refresh() }
-                onCanceled: root.lowPulled = false
-                onDoubleClicked: { const own = {}; for (const i of root.glued) own[i.key] = 0; root.lowHeights(own); root.refresh() }
+        // The height of the page of the bar: the handle above its stack gives it the room of the list, or gives it back. Double
+        // click: its own shape again.
+        Sash {
+            id: pull
+            readonly property var spot: root.spots[0] || null
+            property var start: null
+            visible: !!spot && spot.edge >= root.glueTop - 1 && root.page === "" && !root.choosing && !root.drag; z: 2
+            vertical: false; mark: 0; width: root.lowWide - 9; height: 14; y: spot ? spot.edge - 5 : 0
+            onPressed: mouse => {
+                start = {y: mapToItem(null, 0, mouse.y).y, own: spot.h, least: root.lowLeast(root.lowFront), most: Math.max(0, list.height - Math.min(2, root.listLay.count) * root.rowHeight)}
+                root.lowPulled = true; root.lowSize(spot.h)
             }
+            onPositionChanged: mouse => {
+                if (!pressed || !start) return
+                root.lowSize(start.own + Px.at(Math.max(start.least - start.own, Math.min(start.most, start.y - mapToItem(null, 0, mouse.y).y))))
+            }
+            onReleased: { root.lowPulled = false; inSight.restart(); root.refresh() }
+            onCanceled: root.lowPulled = false
+            onDoubleClicked: { root.lowSize(0); root.refresh() }
         }
         // Light and sound of a narrow bar, over the line of the actions, which does not move.
         Cells {

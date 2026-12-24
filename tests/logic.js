@@ -284,7 +284,7 @@ test('the whole name of a command comes before a search', () => {
 test('a small map tells where each page is', () => {
   const at=(a,x,y,w,h)=>({...foot(a,5,1,x),at:[x,y],size:[w,h]}), four=[at('0xa',240,0,840,540),at('0xb',240,540,840,540),at('0xc',1080,0,840,540),at('0xd',1080,540,840,540)];
   assert.equal(L.sketch({address:'0xb',view:5},four),'0,0,0.5,0.5 0,0.5,0.5,0.5* 0.5,0,0.5,0.5 0.5,0.5,0.5,0.5');
-  assert.equal(L.sketch({address:'0xb',view:null},four),''); assert.ok(L.sketch({low:1},four).endsWith('*')); assert.ok(L.sketch({hover:true},four).endsWith('*'));
+  assert.equal(L.sketch({address:'0xb',view:null},four),''); assert.equal(L.sketch({low:1},four),''); assert.ok(L.sketch({hover:true},four).endsWith('*'));
   const map=plain(L.drawn(L.sketch({address:'0xb',view:5},four),21,13,1));
   assert.deepEqual(map.map(m=>[m.mine,m.x,m.y,m.w,m.h]),[[false,0,0,10,6],[true,0,7,10,6],[false,11,0,10,6],[false,11,7,10,6]]);
   // Two columns from four pages on, one page alone on the left before.
@@ -382,4 +382,15 @@ test('the page beside this one, or above and under it', () => {
   assert.deepEqual([n(side,'0xb',-1),n(side,'0xc',-1),n(side,'0xa',1),n(side,'0xa',-1),n(side,'0xc',1)],['0xa','0xa','0xc',undefined,undefined]);
   const pile=[w('0xa',240,0,1680,540),w('0xb',240,540,840,540),w('0xc',1080,540,840,540)];
   assert.deepEqual([n(pile,'0xb',-1),n(pile,'0xc',-1),n(pile,'0xa',1),n(pile,'0xb',1)],['0xa','0xb','0xb','0xc']);
+});
+
+test('the pages of the bar are a stack of rows with one page under them', () => {
+  const i=(key,view=null)=>({key,view}), at=Math.round, none=()=>0, of=(items,two,tall,extra=none)=>plain(L.stack(items,two,480,33,1,at,extra,tall,5));
+  const one=of([i('a'),i('b')],false,300); assert.deepEqual([one.rows.a.y,one.rows.b.y,one.page,one.tall,one.height],[5,38,71,300,371]);
+  // Two columns: the last one alone on its line takes all of it.
+  const three=of([i('a'),i('b'),i('c')],true,300); assert.deepEqual([three.rows.c.x,three.rows.c.y,three.rows.c.w,three.rows.a.w,three.page],[0,38,480,240,71]);
+  const four=of([i('a'),i('b'),i('c'),i('d')],true,0); assert.deepEqual([four.rows.d.w,four.height],[240,71]);
+  assert.equal(of([i('a')],true,200).rows.a.w,480); assert.equal(of([],true,200).height,0);
+  // What a row unfolds stays under it.
+  assert.equal(of([i('a'),i('b')],false,100,i=>i.key==='a'?40:0).rows.b.y,78);
 });
