@@ -1,11 +1,38 @@
 const base = 'http://127.0.0.1:9999';
 let lastWindowId, busy = false, running = false, dirty = false, debounceTimer, lastSnapshot = '';
 async function browserWindows() {
-  const wins = (await chrome.windows.getAll({windowTypes:['normal'],populate:true})).filter(w=>!w.incognito);
+  const wins = (await chrome.windows.getAll({windowTypes:['normal'],populate:true})).filter(w=>!w.incognito).filter(w=>{w.tabs=(w.tabs||[]).filter(t=>!isBlank(t)); return w.tabs.length;});
   const focused = wins.find(w=>w.focused);
   if(focused) lastWindowId=focused.id;
   else if(!wins.some(w=>w.id===lastWindowId)) lastWindowId=wins[0]?.id;
   return wins;
+}
+// A window that is always open, empty and out of sight: a page that goes alone finds it ready. Nothing has to be opened, and
+// what Chrome writes over every new full screen window ("To exit full screen...") has come and gone long before.
+const blank=()=>chrome.runtime?.getURL?.('spare.html');
+const isBlank=t=>!!t && (t.pendingUrl||t.url||'-')===blank();
+async function spares() {return (await chrome.windows.getAll({windowTypes:['normal'],populate:true})).filter(w=>!w.incognito && w.tabs?.length===1 && isBlank(w.tabs[0]));}
+let keeping;
+function keepSpare() {
+  if(!keepFull || keeping) return keeping;
+  return keeping=(async()=>{
+    try {
+      const [one,...more]=await spares();
+      if(!one) await chrome.windows.create({url:blank(),type:'normal',focused:false});
+      for(const w of more) await chrome.windows.remove(w.id);
+    } catch {} finally {keeping=null;}
+  })();
+}
+async function openWindow(page) {
+  await keeping;
+  const [spare]=keepFull?await spares():[];
+  if(!spare) {const w=await chrome.windows.create({...page,type:'normal',focused:true}); lastWindowId=w.id; return;}
+  const left=spare.tabs[0].id;
+  if(page.tabId) {await chrome.tabs.move(page.tabId,{windowId:spare.id,index:-1}); await chrome.tabs.update(page.tabId,{active:true});}
+  else await chrome.tabs.create({windowId:spare.id,url:page.url,active:true});
+  lastWindowId=spare.id;
+  // The empty page leaves for a window of its own: the next one is ready.
+  await chrome.windows.create({tabId:left,type:'normal',focused:false});
 }
 // F11 or "exit full screen" would bring back a second tab strip beside the sidebar.
 let keepFull=false;
@@ -154,8 +181,7 @@ async function execute(c) {
   // The sidebar may name the page, which is not always in the last window with tabs.
   const active=selected || w?.tabs?.find(t=>t.active);
   if(c.op==='new_pane' || (!w && ['create_tab','focus_browser','focus_or_open_pinned'].includes(c.op))) {
-    const created=await chrome.windows.create({url:c.url||'chrome://newtab/',type:'normal',focused:true});
-    lastWindowId=created.id; return;
+    return openWindow({url:c.url||'chrome://newtab/'});
   }
   if(c.op==='undo_close') { await chrome.sessions.restore(); return; }
   if(c.op==='restore_workspace') {
@@ -170,7 +196,7 @@ async function execute(c) {
     const t=tabs.find(t=>t.url===c.url);
     if(t) await activate(t);
     else if(w) {await chrome.tabs.create({windowId:w.id,url:c.url});await focus(w.id);}
-    else {const pane=await chrome.windows.create({url:c.url,type:'normal',focused:true});lastWindowId=pane.id;}
+    else await openWindow({url:c.url});
     return;
   }
   if(!w && !selected) return;
@@ -202,9 +228,10 @@ async function execute(c) {
       const source=wins.concat(small).find(win=>win.id===selected.windowId), type=c.small?'popup':'normal';
       if(source.tabs.length===1 && (source.type||'normal')===type) { await activate(selected); break; }
       // Move the existing tab instead of loading its URL again. Hyprland places the new native window.
-      const pane=await chrome.windows.create({tabId:selected.id,type,focused:true});
-      if(selected.pinned && !c.small) await chrome.tabs.update(selected.id,{pinned:true});
-      if(!c.small) lastWindowId=pane.id; break;
+      if(c.small) {await chrome.windows.create({tabId:selected.id,type,focused:true}); break;}
+      await openWindow({tabId:selected.id});
+      if(selected.pinned) await chrome.tabs.update(selected.id,{pinned:true});
+      break;
     }
     case 'pin_native': if(selected) await chrome.tabs.update(selected.id,{pinned:!selected.pinned}); break;
     case 'merge_panes': {
@@ -248,7 +275,7 @@ async function loop() {
         const {commands,needState,keepFullscreen}=await send('/poll',{});
         if(keepFullscreen!==keepFull) {keepFull=!!keepFullscreen; for(const w of await browserWindows()) await hideStrip(w);}
         if(needState) {lastSnapshot='';await publish();}
-        if(!commands.length) for(const w of await browserWindows()) hideStrip(w);
+        if(!commands.length) {for(const w of await browserWindows()) hideStrip(w); keepSpare();}
         for(const c of commands) {try {await execute(c);} catch(e) {console.warn(e);}}
         // The next command does not wait for this report.
         if(commands.length) publish();

@@ -7,7 +7,7 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-const FILES: [&str; 2] = ["manifest.json", "worker.js"];
+const FILES: [&str; 3] = ["manifest.json", "worker.js", "spare.html"];
 
 fn varint(mut n: usize, out: &mut Vec<u8>) {
     while n >= 128 {

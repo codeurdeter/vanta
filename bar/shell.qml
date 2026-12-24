@@ -571,6 +571,11 @@ ShellRoot {
         if (d.tabId !== null && (!tab || tab.windowId === d.windowId)) return
         const created = windows.find(w => Logic.isChrome(w) && !d.known.includes(Logic.identity(w)))
         if (!created) return
+        // It was the window kept ready: it gets a view of its own first, unseen, like a window that has just been opened.
+        if (created.workspace.name === "special:spare") {
+            if (d.placed !== created.address) { d.placed = created.address; dispatch([moveCall(created.address, '"emptynm"', false), stripCall(created.address)]); wmDebounce.restart() }
+            return
+        }
         detaching = null
         if (tab) { const map = Object.assign({}, chromeMap); map[tab.windowId] = created.address; chromeMap = map }
         d.done(created.address)
@@ -606,14 +611,17 @@ ShellRoot {
         refresh(); settled.restart()
     }
     // The same for a page that is not on the screen yet: it joins `target`.
+    // (the one that comes leaves its window first: the page on the screen does not move)
     function settleBeside(target, item, side) {
         if (!target || !item || target.key === item.key || detaching || full(target.view, item)) return
-        ownWindow(target, a => ownWindow(item, b => {
+        ownWindow(item, b => ownWindow(target, a => {
             const w = windows.find(c => c.address === a)
             if (!w || a === b) return
             const view = w.workspace.id, calls = sideCalls(view, item, b, side, .5)
+            // The compositor puts a third page first when the first of the two has the focus, last otherwise: always last.
+            const c = Logic.columnsIn(windows, view, turned), pair = c.flip ? c.right.concat(c.left) : c.left.concat(c.right)
             place(b, view)
-            dispatch([moveCall(b, view, true), focusCall(b)].concat(calls)); refresh(); settled.restart()
+            dispatch((pair.length === 2 ? [focusCall(pair[1].address)] : []).concat([moveCall(b, view, true), focusCall(b)], calls)); refresh(); settled.restart()
         }))
     }
     // Exchanges the current page with the one beside it: the list first, the screen follows.
@@ -635,7 +643,7 @@ ShellRoot {
     // The rest of their Chrome windows stays where it was.
     function join(target, item, side) {
         if (!target || !item || target.key === item.key || detaching || full(target.view, item)) return
-        ownWindow(target, a => ownWindow(item, b => {
+        ownWindow(item, b => ownWindow(target, a => {
             const w = windows.find(c => c.address === a)
             if (!w || a === b) return
             // The last of its group: nothing that is already on the screen changes its place in the list.
@@ -1770,7 +1778,7 @@ ShellRoot {
     function readWindows() {
         hypr.ask("j/clients", text => {
             if (text === windowsText) { if (fitLate) { gridFit(); arrange() } return lowSettle() }
-            try { windows = trayMenus(JSON.parse(text)); windowsText = text; refresh(); welcome(); gridFit(); arrange(); pushOut(); settleFloats(); lowSettle() } catch(e) { console.warn(e) }
+            try { windows = trayMenus(spareOut(JSON.parse(text))); windowsText = text; refresh(); spareTaken(); welcome(); gridFit(); arrange(); pushOut(); settleFloats(); lowSettle() } catch(e) { console.warn(e) }
         })
     }
     Process {
@@ -2865,6 +2873,23 @@ ShellRoot {
     // A Windows program draws its own menu, as a window: it is neither a page nor a floating one, and goes beside the bar.
     property double menuDue: 0
     property var menus: ({})
+    // The empty window of Chrome that waits out of sight (extension/worker.js) is no page. Once a page has moved in it is one
+    // like any other, and comes to the screen as if it had just been opened.
+    // Chrome is told that it is full screen, so that it hides its own tabs; its window keeps its place.
+    function stripCall(address) { return 'hl.dsp.window.fullscreen_state({internal=0,client=2,action="set",' + win(address) + '})' }
+    function spareOut(list) {
+        const idle = list.filter(w => Logic.isChrome(w) && w.title.startsWith("Vanta spare"))
+        const seen = idle.filter(w => w.workspace.name !== "special:spare")
+        if (seen.length) dispatch(seen.map(w => moveCall(w.address, '"special:spare"', false)))
+        // Full screen long before it is needed: what Chrome says about it is said to nobody.
+        const strip = idle.filter(w => w.fullscreenClient !== 2)
+        if (strip.length) dispatch(strip.map(w => stripCall(w.address)))
+        return idle.length ? list.filter(w => !idle.includes(w)) : list
+    }
+    function spareTaken() {
+        const w = !detaching && windows.find(w => w.workspace.name === "special:spare")
+        if (w) { dispatch([moveCall(w.address, '"emptynm"', true), stripCall(w.address), focusCall(w.address)]); wmDebounce.restart() }
+    }
     function trayMenus(list) {
         for (const a in menus) if (!list.some(w => w.address === a)) delete menus[a]
         for (const w of list) if (w.xwayland && !menus[w.address] && Date.now() - menuDue < 1500 && !windows.some(o => o.address === w.address)) {
