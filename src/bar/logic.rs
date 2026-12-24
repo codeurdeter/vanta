@@ -946,8 +946,19 @@ pub fn next_ratio(ratio: f64, by: i64) -> f64 {
 pub fn tuckable(items: &[Item], tabs: &[Tab]) -> Option<(i64, i64)> {
     let free = |i: &&Item| i.tab() && i.view.is_none() && i.free() && !i.locked;
     let page = items.iter().filter(free).find(|i| !i.shown && i.pane && i.sound.as_ref().is_some_and(|s| s.video && s.playing == Some(true)) && tabs.iter().filter(|t| t.window == i.window).count() == 1)?;
-    let other = items.iter().filter(free).find(|i| i.pane && i.window != page.window)?;
-    Some((page.id, other.window))
+    Some((page.id, behind(items, page.window)?))
+}
+/// The window that can take the page of this one behind its own: the one on the screen first, so that hidden ones all end up
+/// there instead of keeping each other awake.
+pub fn behind(items: &[Item], window: i64) -> Option<i64> {
+    let can = || items.iter().filter(|i| i.tab() && i.view.is_none() && i.free() && !i.locked && i.pane && i.window != window);
+    can().find(|i| i.shown).or_else(|| can().next()).map(|i| i.window)
+}
+/// Pages out of sight, alone in their window. Chrome never puts the only page of a window to sleep: once they have been left
+/// for a while, they go behind another one. Not those that are pinned, that play something, or that are part of a group.
+pub fn lonely(items: &[Item], tabs: &[Tab]) -> Vec<i64> {
+    let alone = |i: &Item| { let mut own = tabs.iter().filter(|t| t.window == i.window); own.next().is_some_and(|t| !t.popup && !t.loading) && own.next().is_none() };
+    items.iter().filter(|i| i.tab() && i.pane && !i.shown && !i.address.is_empty() && i.view.is_none() && i.free() && !i.locked && !i.audible && i.sound.is_none()).filter(|i| alone(i) && behind(items, i.window).is_some()).map(|i| i.id).collect()
 }
 
 // ---- Floating pages --------------------------------------------------------------------------

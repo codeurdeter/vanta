@@ -14,7 +14,7 @@ use std::sync::Arc;
 pub enum T {
     InSight, Propose, FileWait, AskedEnd, TypeLater, SpaceHold, WalkEnd, OldPins, ClosedEnd, UndoEnd, Remember, StartEnd, Reopen, Calm, Pairing,
     OpeningEnd, FlashEnd, Reloading, DetachEnd, GridAgain, FloatHold, PushAgain, PushSoon, Strays, Grab, LowSoon, LowWatch, LowRead,
-    LowHold, Hold, EdgeScroll, SoundNext, Tuck, Stepping, NumbersEnd, FillHold, RoomSoon, EdgeRate, ClosingEnd, ChromeStart, LastMinute, Titles,
+    LowHold, Hold, EdgeScroll, SoundNext, Tuck, Left, Stepping, NumbersEnd, FillHold, RoomSoon, EdgeRate, ClosingEnd, ChromeStart, LastMinute, Titles,
     Read, Heart, Status, Settled, ResizeRate, Taken, Levels, OptionsEnd, SashRest, Tick, DeckTick, NoteLife(u32), ZoomRest, Filling, PanelTick, Ages, DateRest, Warm(u8), Follow,
 }
 pub type Done = Box<dyn FnOnce(&mut Bar, String)>;
@@ -243,6 +243,8 @@ pub struct Bar {
     pub asked_sound: HashMap<i64, String>,
     pub sound_next: Option<Value>,
     pub unseen: Option<(i64, i64)>,
+    /// Pages alone in their window, out of sight, and since when.
+    pub left: Vec<(i64, std::time::Instant)>,
     pub sounds: super::pulse::Sounds,
     pub flashed: &'static str,
     // ---- The system
@@ -340,6 +342,7 @@ pub struct Before {
     pub levels: bool,
     pub format: String,
     pub unseen: Option<(i64, i64)>,
+    pub lonely: Vec<i64>,
 }
 
 pub fn now() -> f64 {

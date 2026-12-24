@@ -44,6 +44,8 @@ const ACTIONS: [Told; 33] = [
     ("clipboard", "", "", "Clipboard", "copy paste history presse papiers coller", "clipboard", false),
     ("reopen", "", "", "Reopen closed tab", "chrome undo rouvrir onglet annuler", "undo-2", false),
 ];
+/// How long a page is out of sight before it goes behind another one, where Chrome can put it to sleep.
+const LEFT: std::time::Duration = std::time::Duration::from_secs(600);
 const PROPOSER: &str = "https://suggestqueries.google.com/complete/search?client=chrome&q=";
 
 impl Bar {
@@ -907,6 +909,17 @@ impl Bar {
             T::EdgeScroll => self.edge_scroll(),
             T::SoundNext => if self.send_sound() { self.clock.restart(T::SoundNext, 40) },
             T::Tuck => if let Some((id, window)) = self.unseen { self.send(json!({"op": "tuck", "id": id, "windowId": window})) },
+            T::Left => {
+                // One at a time: where the next one goes depends on it. One that Chrome refuses waits for its next turn.
+                if let Some(l) = self.left.iter_mut().find(|l| l.1.elapsed() >= LEFT) {
+                    l.1 = std::time::Instant::now();
+                    let id = l.0;
+                    if let Some(window) = self.all.iter().find(|i| i.tab() && i.id == id).and_then(|i| logic::behind(&self.all, i.window)) {
+                        self.send(json!({"op": "tuck", "id": id, "windowId": window}))
+                    }
+                }
+                self.left_next()
+            }
             T::Stepping => self.stepped.clear(),
             T::NumbersEnd => self.numbers = false,
             T::RoomSoon => self.give_room(),
@@ -945,6 +958,13 @@ impl Bar {
             if restart { jobs::said(&["systemctl", "--user", "restart", "foot-server.service"]); }
             jobs::said(&["systemctl", "--user", "is-active", "foot-server.service"]).trim() == "active"
         }, |b: &mut Bar, on| b.terminal_ready = on)
+    }
+    /// Wakes up when the page left for the longest time has to go behind another one.
+    pub fn left_next(&mut self) {
+        match self.left.iter().map(|l| LEFT.saturating_sub(l.1.elapsed())).min() {
+            Some(wait) => self.clock.restart(T::Left, wait.as_millis() as u64 + 500),
+            None => self.clock.stop(T::Left),
+        }
     }
     /// Sensors and network are only read while the settings are open.
     pub fn ask_status(&mut self) {

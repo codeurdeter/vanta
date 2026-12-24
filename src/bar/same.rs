@@ -89,6 +89,7 @@ fn compare(cases: &[&str]) -> HashMap<String, usize> {
             }
             "joins" => json!(joins(&a["found"].as_object().unwrap().iter().map(|(k, v)| (k.clone(), Saved::read(v))).collect()).iter().map(|j| match j { Join::Pair { left, right, up } => json!([left, right, up]), Join::Hold { key, side, ratio, .. } => json!([key, side.name(), ratio]) }).collect::<Vec<_>>()),
             "tuck" => tuckable(&items, &tabs).map_or(Value::Null, |t| json!({"id": t.0, "windowId": t.1})),
+            "lonely" => json!(lonely(&items, &tabs)),
             "popups" => json!(names(&popups(&tabs[..tabs.len().min(2)], &clients, &map))),
             "arrivals" => json!(clients.iter().filter(|c| arrival(c)).map(|c| c.address.clone()).collect::<Vec<_>>()),
             "box" => area(float_box(Area { x: 248.0, y: 28.0, w: 1280.0, h: 828.0 }, a["at"].as_object().map(|p| (n(&p["x"]), n(&p["y"]))), a["box"].as_array().map(|b| std::array::from_fn(|i| n(&b[i]))))),

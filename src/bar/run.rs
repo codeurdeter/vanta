@@ -162,7 +162,7 @@ impl Bar {
             usual: env("VANTA_APPS_JSON").and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default(),
             past: Default::default(), hints: Vec::new(), projects: Vec::new(), files: Vec::new(), files_busy: false, talk: None, talk_shown: false, asking: false, fold_back: false, clicked_away: false, type_next: false, opening: None, asked: None, taking: false,
             options: String::new(), menu: None, pending_power: String::new(),
-            players: Vec::new(), streams: Vec::new(), heard: HashMap::new(), heard_rest: Vec::new(), decks: Default::default(), asked_sound: HashMap::new(), sound_next: None, unseen: None, flashed: "",
+            players: Vec::new(), streams: Vec::new(), heard: HashMap::new(), heard_rest: Vec::new(), decks: Default::default(), asked_sound: HashMap::new(), sound_next: None, unseen: None, left: Vec::new(), flashed: "",
             kelvin: 6500, light: None, key_light: None, status: (false, false, None, false), terminal_ready: false, recording: None, screens: Vec::new(), clips: Vec::new(), format: "HH:mm  ddd d MMM".into(),
             battery: Default::default(), warned: 100, shortcuts: Vec::new(), notes: Vec::new(), fresh: Vec::new(), quiet: false, tray: Vec::new(), old_tray: Vec::new(), menu_due: 0.0, menus: Default::default(), active_message: String::new(),
             icons: RefCell::default(), pages: Default::default(), before: Before::default(), times: (0.0, 0.0), gone: false, mail,
@@ -261,6 +261,7 @@ impl Bar {
             sizing: self.sizing, pulled: self.low_pulled, front: front.map_or(String::new(), |i| i.key), low_key: self.low_key.clone(), spots: self.geo.spots.clone(),
             choosing: self.choosing(), query: self.query.clone(), charge: (self.battery.charge(), self.battery.unplugged), x11: self.windows.iter().any(|w| w.x11), tabs: self.tabs.len(), levels: self.levels_shown(), format: self.format.clone(),
             unseen: if self.online && !self.starting { logic::tuckable(&self.all, &self.tabs) } else { None },
+            lonely: if self.online && !self.starting { logic::lonely(&self.all, &self.tabs) } else { Vec::new() },
         }
     }
     /// Something is typed in the bar, or a panel is open.
@@ -344,6 +345,11 @@ impl Bar {
         if was.unseen != now.unseen {
             self.unseen = now.unseen;
             if now.unseen.is_some() { self.clock.restart(T::Tuck, 5000) } else { self.clock.stop(T::Tuck) }
+        }
+        if was.lonely != now.lonely {
+            let was = std::mem::take(&mut self.left);
+            self.left = now.lonely.iter().map(|id| was.iter().find(|l| l.0 == *id).copied().unwrap_or((*id, Instant::now()))).collect();
+            self.left_next()
         }
         if now.x11 && !was.x11 {
             self.x11.start()
