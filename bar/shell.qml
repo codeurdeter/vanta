@@ -1289,7 +1289,7 @@ ShellRoot {
         if (!t) return
         const url = asked.url
         asked = null; askedEnd.stop()
-        send("activate_tab", {id: t.id}); send("navigate_active", {url: url})
+        send("activate_tab", {id: t.id}); send("navigate_active", {id: t.id, url: url})
     }
     // The bar hides the menu of Chrome: its own pages are commands here.
     function chromePage(path) { if (online) { opening = tabs.map(t => t.id); openingEnd.restart() } createTab("chrome://" + path) }
@@ -1307,8 +1307,9 @@ ShellRoot {
         const fresh = newTab
         clickedAway = true; endEdit(); clickedAway = false
         if (fresh && asked) { asked = {known: asked.known, url: url}; askedEnd.restart(); return fillAsked() }
-        // An empty new tab is used rather than opening a second one.
-        if (fresh && !(activeTab && /^chrome:\/\/new/i.test(activeTab.url))) { if (online) { opening = tabs.map(t => t.id); openingEnd.restart() } createTab(url) } else send("navigate_active", {url: url})
+        // An empty new tab is used rather than opening a second one. The page that has the keyboard is always named: left alone,
+        // Chrome takes its last window with tabs, never a page shown in the bar.
+        if (fresh && !(activeTab && /^chrome:\/\/new/i.test(activeTab.url))) { if (online) { opening = tabs.map(t => t.id); openingEnd.restart() } createTab(url) } else send("navigate_active", Object.assign({url: url}, here))
     }
     function choose(row) {
         if (row.kind === "app") launch(row.app.entry)
