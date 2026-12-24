@@ -1,7 +1,7 @@
 //! Pictures, in shades of grey like everything else in the bar. They are read in a thread, once for each size.
 use super::bar::Bar;
 use super::core::Mail;
-use super::draw::Image;
+use crate::screen::draw::Image;
 use super::session::Raw;
 use resvg::{tiny_skia, usvg};
 use std::collections::HashMap;
@@ -131,7 +131,7 @@ fn themes() -> &'static [Theme] {
         let mut roots: Vec<PathBuf> = super::apps::shares().into_iter().map(|d| d.join("icons")).collect();
         roots.insert(0, PathBuf::from(crate::env("HOME").unwrap_or_default()).join(".icons"));
         let (mut out, mut done) = (Vec::new(), Vec::new());
-        let mut left = std::collections::VecDeque::from([crate::env("QS_ICON_THEME").or_else(|| crate::env("VANTA_ICONS")).unwrap_or_else(|| "Papirus".into()), "hicolor".into(), "Adwaita".into()]);
+        let mut left = std::collections::VecDeque::from([crate::env("VANTA_ICONS").unwrap_or_else(|| "Papirus".into()), "hicolor".into(), "Adwaita".into()]);
         while let Some(name) = left.pop_front() {
             if done.contains(&name) || name.contains('/') {
                 continue;

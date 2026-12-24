@@ -1,13 +1,13 @@
 //! The bar itself: where everything is in it, and how it looks.
 use super::bar::*;
-use super::draw::*;
+use crate::screen::draw::*;
 use super::find::{self, Pick, Player, Stream};
 use super::logic::{self, Item, Lay, Side};
 use super::session::Entry;
-use super::text::Kind;
+use crate::screen::text::Kind;
 pub use super::ui::Do;
 use super::ui::*;
-use super::wl::Cursor;
+use crate::screen::wl::Cursor;
 use serde_json::json;
 use std::collections::HashMap;
 use std::rc::Rc;

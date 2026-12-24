@@ -1,4 +1,5 @@
-//! The same answers as the rules of the bar before, in JavaScript, on thousands of made-up screens (VANTA_REF).
+//! The rules of the bar (logic.rs, find.rs) on made-up screens: each line of rules.jsonl is a question and the answer that was
+//! checked. When a rule changes on purpose, change its lines. VANTA_REF: another file of the same kind.
 use super::{find, find::*, logic::*};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -15,9 +16,9 @@ fn same(a: &Value, b: &Value) -> bool {
 }
 fn area(b: Area) -> Value { json!({"x": b.x, "y": b.y, "w": b.w, "h": b.h}) }
 #[test]
-fn as_before() {
-    let Ok(path) = std::env::var("VANTA_REF") else { return };
-    let text = std::fs::read_to_string(path).unwrap();
+fn the_rules_hold() {
+    let own = std::env::var("VANTA_REF").ok().map(|path| std::fs::read_to_string(path).unwrap());
+    let text = own.as_deref().unwrap_or(include_str!("rules.jsonl"));
     let lines: Vec<&str> = text.lines().collect();
     let bad: HashMap<String, usize> = std::thread::scope(|t| {
         let parts: Vec<_> = lines.chunks(lines.len() / 4 + 1).map(|c| t.spawn(|| compare(c))).collect();

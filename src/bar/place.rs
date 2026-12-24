@@ -331,10 +331,10 @@ impl Bar {
     // ---- Floating pages ------------------------------------------------------------------
     // One comes in front, and leaves (without closing) as soon as something behind it is chosen. Kept in front, it stays over every
     // page. Put away, it waits in a hidden view.
-    pub fn screen(&self) -> super::wl::Screen {
+    pub fn screen(&self) -> crate::screen::wl::Screen {
         let all = self.wl.inner.screens();
-        let on = |s: &&super::wl::Screen| self.focused().is_some_and(|w| w.at[0] >= s.x && w.at[0] < s.x + s.w && w.at[1] >= s.y && w.at[1] < s.y + s.h);
-        all.iter().find(on).or(all.first()).cloned().unwrap_or(super::wl::Screen { w: 1280.0, h: 720.0, ..Default::default() })
+        let on = |s: &&crate::screen::wl::Screen| self.focused().is_some_and(|w| w.at[0] >= s.x && w.at[0] < s.x + s.w && w.at[1] >= s.y && w.at[1] < s.y + s.h);
+        all.iter().find(on).or(all.first()).cloned().unwrap_or(crate::screen::wl::Screen { w: 1280.0, h: 720.0, ..Default::default() })
     }
     pub fn room(&self) -> Area {
         let (s, n) = (self.screen(), self.geo.narrow);
@@ -839,7 +839,7 @@ impl Bar {
     pub fn low_read_now(&mut self) {
         let Some((key, address, title, b)) = self.low_unread() else { return };
         self.low_reading = true;
-        self.mail.job(move || crate::frame::run(&format!("{},{} {}x{}", b[0], b[1], b[2], b[3])), move |s: &mut Bar, said| {
+        self.mail.job(move || crate::system::frame::run(&format!("{},{} {}x{}", b[0], b[1], b[2], b[3])), move |s: &mut Bar, said| {
             s.low_reading = false;
             s.low_read.insert(address, title);
             let (shape, own) = (said.ok().and_then(|t| t.trim().parse::<f64>().ok()).unwrap_or(0.0), b[2] as f64 / b[3] as f64);

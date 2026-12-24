@@ -1,6 +1,6 @@
 //! The words of Claude: paragraphs, titles, lists and code, without pictures (nothing is ever fetched). Links are only text.
-use super::draw::*;
-use super::text::Kind;
+use crate::screen::draw::*;
+use crate::screen::text::Kind;
 use super::ui::{Ui, IDLE, WHITE};
 
 #[derive(Debug, PartialEq)]

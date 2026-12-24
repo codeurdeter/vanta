@@ -87,8 +87,3 @@ fn join(name: &str, password: &str) -> zbus::Result<String> {
 pub fn with(name: &str, password: &str) -> String {
     join(name, password).unwrap_or_else(|e| crate::reason(&e))
 }
-pub fn run(name: &str) -> String {
-    let mut password = String::new();
-    let _ = std::io::stdin().read_line(&mut password);
-    with(name, password.trim_end_matches('\n'))
-}

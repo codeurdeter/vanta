@@ -1,10 +1,8 @@
-//! The bar itself.
+//! The bar itself: what it knows, decides, shows and does.
 mod act;
 mod apps;
 mod bar;
-mod bus;
 mod core;
-mod draw;
 mod find;
 mod icons;
 mod jobs;
@@ -16,10 +14,7 @@ mod pulse;
 pub mod run;
 mod said;
 mod session;
-mod signs;
-mod text;
 mod ui;
 mod view;
-mod wl;
 #[cfg(test)]
 mod same;

@@ -1,13 +1,13 @@
 //! The bar goes round: something happens, what follows from it is settled, and what changed is drawn.
 use super::bar::*;
 use super::core::{wait, Clock, Hypr, Post};
-use super::draw::*;
+use crate::screen::draw::*;
 use super::logic;
-use super::text::{font_for, Kind, Text};
+use crate::screen::text::{font_for, Kind, Text};
 use super::ui::*;
 use super::view::{Foot, Geo};
-use super::wl::{around, Cursor, Event, Id, Keys, Layer, Spec, Wl};
-use crate::bridge::Bridge;
+use crate::screen::wl::{around, Cursor, Event, Id, Keys, Layer, Spec, Wl};
+use crate::chrome::bridge::Bridge;
 use crate::{env, folder};
 use serde_json::Value;
 use std::cell::RefCell;
@@ -16,7 +16,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-const SIGNS: &[u8] = include_bytes!("../../bar/parts/icons.ttf");
+const SIGNS: &[u8] = include_bytes!("../screen/icons.ttf");
 pub const BAR: Id = ("vanta", 0);
 const RIM: Id = ("divider", 10);
 /// The time on the wall of this computer.
@@ -35,14 +35,14 @@ pub fn run(bridge: Arc<Bridge>) -> Result<String, String> {
     // What the light, the keys, the old icons and the clipboard say comes here.
     let ears = mail.clone();
     crate::hear(Box::new(move |v| { ears.send(move |b: &mut Bar| b.heard_system(v)); }));
-    let system: &'static crate::system::System = Box::leak(Box::new(crate::system::System::new()));
+    let system: &'static crate::system::machine::System = Box::leak(Box::new(crate::system::machine::System::new()));
     let personal = env("VANTA_PERSONAL_PROFILE").as_deref() == Some("1");
     let mut b = Bar::new(wl, mail, system, personal);
     b.bridge = Some(bridge.clone());
     b.recall_session();
     b.apps = Rc::new(super::apps::list());
     system.watch();
-    if crate::tray::x11_runs() {
+    if crate::system::tray::x11_runs() {
         b.x11.start()
     }
     listen_bridge(bridge, &b);
@@ -128,7 +128,7 @@ fn own_time() -> f64 {
 }
 
 impl Bar {
-    fn new(wl: Wl, mail: super::core::Mail<Bar>, system: &'static crate::system::System, personal: bool) -> Bar {
+    fn new(wl: Wl, mail: super::core::Mail<Bar>, system: &'static crate::system::machine::System, personal: bool) -> Bar {
         let sounds = super::pulse::Sounds::open(&mail);
         let (session_bus, system_bus) = (super::session::open(&mail), super::power::open(&mail));
         Bar {
@@ -144,7 +144,7 @@ impl Bar {
             geo: Geo { foot: Foot::default(), ..Geo::default() },
             over: Hover::default(),
             faces: HashMap::new(),
-            x11: crate::tray::Tray::default(),
+            x11: crate::system::tray::Tray::default(),
             entries: Vec::new(),
             moment: wall(),
             tabs: Vec::new(), popups: Vec::new(), windows: Vec::new(), windows_text: String::new(), map: HashMap::new(), order: Vec::new(), all: Vec::new(), items: Vec::new(),
@@ -561,7 +561,7 @@ impl Bar {
         self.text.borrow_mut().next();
         let missing = std::mem::take(&mut self.text.borrow_mut().missing);
         if std::mem::take(&mut self.text.borrow_mut().asks_mono) {
-            self.mail.job(super::text::mono, |b: &mut Bar, f| b.text.borrow_mut().mono_is(f))
+            self.mail.job(crate::screen::text::mono, |b: &mut Bar, f| b.text.borrow_mut().mono_is(f))
         }
         for c in missing {
             self.mail.job(move || font_for(c), move |b: &mut Bar, f| b.text.borrow_mut().found(c, f))

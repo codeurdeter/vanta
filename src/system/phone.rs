@@ -1,5 +1,4 @@
-//! The phone, through KDE Connect: "vanta-service phone list | ring ID | pair ID | accept ID | unpair ID | page ID URL |
-//! file ID". "list" prints JSON; the others print nothing, or one short reason.
+//! The phone, through KDE Connect: list | ring ID | pair ID | accept ID | unpair ID | page ID URL | file ID. "list" prints JSON; the others print nothing, or one short reason.
 use serde_json::{json, Value as Json};
 use std::collections::HashMap;
 use std::time::Duration;

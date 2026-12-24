@@ -1,10 +1,10 @@
 //! What the bar is made of: flat blocks that answer over their whole surface, lines to pull along, fields. Everything is drawn again
 //! from what the bar knows each time it changes; only what differs reaches the screen (draw.rs).
 use super::bar::Bar;
-use super::draw::*;
+use crate::screen::draw::*;
 use super::logic;
-use super::text::{Kind, Style, Text};
-use super::wl::Cursor;
+use crate::screen::text::{Kind, Style, Text};
+use crate::screen::wl::Cursor;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
@@ -411,7 +411,7 @@ fn secret(text: &str, at: usize) -> usize {
     text[..at.min(text.len())].chars().count() * "•".len()
 }
 /// Where a line starts, from the left of its field: a long one goes on beyond it, and the caret stays in sight.
-fn place(run: &super::text::Run, w: i32, align: Align, caret: Option<f32>) -> f32 {
+fn place(run: &crate::screen::text::Run, w: i32, align: Align, caret: Option<f32>) -> f32 {
     let w = w as f32;
     if run.width <= w {
         return match align { Align::Left => 0.0, Align::Middle => (w - run.width) / 2.0, Align::Right => w - run.width };

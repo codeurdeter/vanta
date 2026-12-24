@@ -1,6 +1,6 @@
 //! The system bus: the battery and how fast the computer goes, Bluetooth, the Wi-Fi.
 use super::bar::Bar;
-use super::bus::{everything, Bus, Map, Read, Work};
+use crate::system::bus::{everything, Bus, Map, Read, Work};
 use super::core::Mail;
 use std::collections::HashMap;
 use std::sync::mpsc::Receiver;
@@ -322,7 +322,7 @@ impl Bar {
         }
         self.pages.problem.clear();
         self.pages.joining = name.clone();
-        self.mail.job(move || crate::wifi::with(&name, &password), |s: &mut Bar, said| {
+        self.mail.job(move || crate::system::wifi::with(&name, &password), |s: &mut Bar, said| {
             s.pages.joining.clear();
             if said.is_empty() {
                 s.pages.asking.clear();

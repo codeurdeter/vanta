@@ -1,13 +1,13 @@
 //! The panels, which open right under the first line of the bar, and what is typed in all its fields.
 use super::bar::*;
-use super::draw::*;
+use crate::screen::draw::*;
 use super::find;
 use super::logic;
 use super::power::{Blue, Lock, Wifi};
-use super::text::Kind;
+use crate::screen::text::Kind;
 use super::ui::*;
 use super::view::{scroller, Deck, Menu, Parts};
-use super::wl::{Cursor, Keysym, Mods};
+use crate::screen::wl::{Cursor, Keysym, Mods};
 use serde_json::{json, Value};
 use std::cell::{Cell as Slot, RefCell};
 use std::collections::HashMap;
@@ -356,7 +356,7 @@ impl Bar {
                 self.zoom_list();
                 self.ask_status();
                 self.clock.restart(T::Status, 3000);
-                let _ = self.lamps.send(crate::system::Lit::TellKeys);
+                let _ = self.lamps.send(crate::system::machine::Lit::TellKeys);
             }
             "keys" => self.hypr.ask("j/binds", |b, text| if let Ok(v) = serde_json::from_str(text) { b.shortcuts = find::shortcuts(&v) }),
             "clock" => {
@@ -371,13 +371,13 @@ impl Bar {
         match self.page {
             "wifi" => self.wifi_read(self.pages.ticks % 5 == 0),
             "bluetooth" => self.blue_read(),
-            "phone" => self.mail.job(|| crate::phone::run("list", "", ""), |b: &mut Bar, t| {
+            "phone" => self.mail.job(|| crate::system::phone::run("list", "", ""), |b: &mut Bar, t| {
                 b.pages.phones = serde_json::from_str::<Vec<Value>>(&t).unwrap_or_default();
                 b.pages.phones_read = true
             }),
             "battery" => {
                 let dir = self.battery_folder();
-                self.mail.job(move || crate::battery::run(std::path::Path::new(&dir), "", "").unwrap_or_default(), |b: &mut Bar, t| b.pages.facts = t.lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.into(), v.trim().into())).collect())
+                self.mail.job(move || crate::system::battery::run(std::path::Path::new(&dir), "", "").unwrap_or_default(), |b: &mut Bar, t| b.pages.facts = t.lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.into(), v.trim().into())).collect())
             }
             _ => {}
         }
@@ -394,7 +394,7 @@ impl Bar {
     }
     fn battery_stop(&mut self, end: i64) {
         let (dir, start) = (self.battery_folder(), if end >= 100 { 95 } else { (end - 30).max(50) });
-        self.mail.job(move || crate::battery::run(std::path::Path::new(&dir), &start.to_string(), &end.to_string()), |b: &mut Bar, r| {
+        self.mail.job(move || crate::system::battery::run(std::path::Path::new(&dir), &start.to_string(), &end.to_string()), |b: &mut Bar, r| {
             if let Err(e) = r { eprintln!("battery: {e}") }
             b.panel_read()
         })
@@ -402,7 +402,7 @@ impl Bar {
     fn phone_tell(&mut self, what: &'static str, id: &str, more: &str) {
         self.pages.problem.clear();
         let (id, more) = (id.to_string(), more.to_string());
-        self.mail.job(move || crate::phone::run(what, &id, &more), |b: &mut Bar, t| {
+        self.mail.job(move || crate::system::phone::run(what, &id, &more), |b: &mut Bar, t| {
             b.pages.problem = t.trim().into();
             if b.page == "phone" { b.panel_read() }
         })

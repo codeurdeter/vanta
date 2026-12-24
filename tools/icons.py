@@ -1,10 +1,9 @@
-"""Makes bar/parts/icons.ttf and bar/parts/Signs.qml from Lucide (https://lucide.dev, ISC licence).
+"""Makes src/screen/icons.ttf and src/screen/signs.rs from Lucide (https://lucide.dev, ISC licence).
 
     npm pack lucide-static && tar -xzf lucide-static-*.tgz
     python tools/icons.py package        # needs fonttools
 
-To add an icon: write its Lucide name in the list, run this again and restart the bar
-(one that runs keeps the font it has read).
+To add an icon: write its Lucide name in the list, run this again and build.
 """
 import json, pathlib, shutil, sys
 from fontTools import subset
@@ -20,7 +19,7 @@ wifi x zap
 """.split()
 
 source = pathlib.Path(sys.argv[1])
-parts = pathlib.Path(__file__).resolve().parent.parent / "bar/parts"
+parts = pathlib.Path(__file__).resolve().parent.parent / "src/screen"
 points = json.loads((source / "font/codepoints.json").read_text())
 missing = [n for n in NAMES if n not in points]
 if missing:
@@ -34,6 +33,10 @@ options = subset.Options(layout_features=[], name_IDs=["*"], notdef_outline=True
 cut = subset.Subsetter(options)
 cut.populate(unicodes=[points[n] for n in NAMES])
 cut.subset(font)
+# Lucide leaves every margin at zero: the drawings would stick to the left of their square.
+for name in font.getGlyphOrder():
+    font["glyf"][name].recalcBounds(font["glyf"])
+    font["hmtx"][name] = (font["hmtx"][name][0], font["glyf"][name].xMin)
 for record in font["name"].names:
     if record.nameID in (1, 4, 16):
         record.string = "Vanta Icons"
@@ -41,18 +44,12 @@ for record in font["name"].names:
         record.string = "VantaIcons"
 font.save(parts / "icons.ttf")
 shutil.copyfile(source / "LICENSE", parts / "icons.LICENSE.txt")
-lines = ",\n        ".join('"%s": "\\u%04x"' % (n, points[n]) for n in NAMES)
-(parts / "Signs.qml").write_text("""pragma Singleton
-import QtQuick
-import Quickshell
-
-// The icons, by name. Written by tools/icons.py: add one there.
-Singleton {
-    readonly property string family: file.name
-    FontLoader { id: file; source: "icons.ttf" }
-    readonly property var at: ({
-        %s
-    })
+rows = "".join('    ("%s", \'\\u{%x}\'),\n' % (n, points[n]) for n in sorted(NAMES))
+(parts / "signs.rs").write_text("""//! The icons, by name. Written by tools/icons.py: add one there.
+const SIGNS: [(&str, char); %d] = [
+%s];
+pub fn at(name: &str) -> Option<char> {
+    SIGNS.binary_search_by_key(&name, |s| s.0).ok().map(|n| SIGNS[n].1)
 }
-""" % lines)
+""" % (len(NAMES), rows))
 print(len(NAMES), "icons,", (parts / "icons.ttf").stat().st_size, "bytes")

@@ -1,5 +1,5 @@
 //! Files and projects for the "Open" list, one JSON object per line. Nothing is indexed or kept.
-use crate::{env, history::plain, which};
+use crate::{chrome::history::plain, env, which};
 use serde_json::json;
 use std::collections::{BTreeSet, VecDeque};
 use std::os::unix::process::CommandExt;

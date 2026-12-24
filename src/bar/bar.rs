@@ -3,7 +3,7 @@ use super::core::{Clock, Hypr, Mail};
 use super::find::{App, Choice, File, Heard, Hint, Past, Player, Stream, Talk};
 use super::logic::{self, Area, Corner, Cross, Held, Item, Join, Kind, Line, Saved, Side, Tab, Turned, Win};
 use super::view::Geo;
-use super::{text::Text, wl};
+use crate::screen::{text::Text, wl};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -83,9 +83,9 @@ pub struct Bar {
     pub mail: Mail<Bar>,
     pub clock: Clock<T>,
     pub later: Vec<(&'static str, Then)>,
-    pub bridge: Option<Arc<crate::bridge::Bridge>>,
-    pub lamps: std::sync::mpsc::Sender<crate::system::Lit>,
-    pub system: &'static crate::system::System,
+    pub bridge: Option<Arc<crate::chrome::bridge::Bridge>>,
+    pub lamps: std::sync::mpsc::Sender<crate::system::machine::Lit>,
+    pub system: &'static crate::system::machine::System,
     pub personal: bool,
     pub session: String,
     pub memory: std::path::PathBuf,
@@ -94,10 +94,10 @@ pub struct Bar {
     pub over: Hover,
     /// What answers on each surface.
     pub faces: HashMap<wl::Id, Vec<super::ui::Hit>>,
-    pub session_bus: super::bus::Bus,
-    pub system_bus: super::bus::Bus,
+    pub session_bus: crate::system::bus::Bus,
+    pub system_bus: crate::system::bus::Bus,
     /// The icons of old programs.
-    pub x11: crate::tray::Tray,
+    pub x11: crate::system::tray::Tray,
     // ---- What is open
     pub tabs: Vec<Tab>,
     pub popups: Vec<Tab>,

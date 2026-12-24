@@ -1,51 +1,27 @@
-//! Everything the bar needs that is not drawing. The first word says what to do:
-//!   start [EXTENSION_ID]          the bar itself
+//! A sidebar that makes one workspace out of Chrome and the windows of a Linux desktop. The first word says what to do:
+//!   start [EXTENSION_ID]          the bar
 //!   toggle | url | search | …     an order to the bar that runs;  page URL: shows this page
-//!   link                          runs with the bar: Chrome, light, keys, tray; JSON lines in and out
-//!   history                       pages visited in Chrome, best first
-//!   files projects | find WORDS | open PATH [project]
-//!   clip watch | list | paste ID MODS ADDRESS | forget ID | clear
-//!   ask new [SESSION] | resume SESSION
-//!   wifi NAME                     joins a network, the password on standard input
-//!   phone list | ring ID | pair ID | accept ID | unpair ID | page ID URL | file ID
-//!   battery FOLDER [LOW HIGH]     what the battery says; between which levels it charges
-//!   frame "X,Y WxH"             shape of what is shown there, without the black around it
-//!   stop PID                      ends a program and waits until it is gone
+//!   files open PATH [project]     what the bar starts beside itself: a file,
+//!   clip watch | store | paste ID MODS ADDRESS | forget ID | clear        the clipboard,
+//!   ask new [SESSION] | resume SESSION                                    a question to Claude
 //!   pack SOURCE FOLDER            the signed extension, for the installer
-mod ask;
 mod bar;
-mod battery;
-mod bridge;
-mod clip;
-mod files;
-mod frame;
-mod history;
-mod link;
-mod pack;
-mod phone;
-mod settings;
+mod chrome;
+mod screen;
 mod start;
 mod system;
-mod tray;
-mod wifi;
 use serde_json::Value;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 type Ears = Box<dyn Fn(Value) + Send + Sync>;
 static EARS: std::sync::OnceLock<Ears> = std::sync::OnceLock::new();
-/// In the bar itself, news go straight to it.
+/// Who hears the news of the threads beside the bar.
 pub fn hear(ears: Ears) {
     let _ = EARS.set(ears);
 }
 pub fn tell(event: Value) {
     if let Some(ears) = EARS.get() {
-        return ears(event);
-    }
-    let mut out = std::io::stdout().lock();
-    // The bar is gone: nothing left to do.
-    if writeln!(out, "{event}").and_then(|_| out.flush()).is_err() {
-        std::process::exit(0)
+        ears(event)
     }
 }
 
@@ -76,21 +52,12 @@ fn main() {
     let w = |n: usize| word.get(n).map_or("", String::as_str);
     let result: Result<String, String> = match w(0) {
         "start" => start::run(w(1)),
-        "bar" => start::bar(w(1)),
-        "link" => link::run(),
         "page" => start::order(&["page", w(1)]),
         o @ ("toggle" | "url" | "night" | "pane" | "merge" | "search" | "split" | "close" | "settings" | "keys") => start::order(&[o]),
-        "history" => Ok(history::run()),
-        "files" => files::run(w(1), w(2), w(3)),
-        "clip" => clip::run(w(1), w(2), w(3), w(4)),
-        "ask" => ask::run(w(1), w(2)),
-        // The reason of a refusal is an answer: the panel shows it.
-        "wifi" => Ok(wifi::run(w(1))),
-        "phone" => Ok(phone::run(w(1), w(2), w(3))),
-        "battery" => battery::run(Path::new(w(1)), w(2), w(3)),
-        "frame" => frame::run(w(1)),
-        "stop" => start::stop(w(1)),
-        "pack" => pack::run(Path::new(w(1)), Path::new(w(2))),
+        "files" => system::files::run(w(1), w(2), w(3)),
+        "clip" => system::clip::run(w(1), w(2), w(3), w(4)),
+        "ask" => system::ask::run(w(1), w(2)),
+        "pack" => chrome::pack::run(Path::new(w(1)), Path::new(w(2))),
         _ => Err("vanta start EXTENSION_ID. The other words are at the top of src/main.rs.".into()),
     };
     match result {

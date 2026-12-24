@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 
 /// What the bar alone may know, and its place on the processor, are not given to the programs it opens.
 fn plain(command: &mut Command) -> &mut Command {
-    command.env_remove("VANTA_UI_TOKEN").env_remove("VANTA_NICE")
+    command.env_remove("VANTA_NICE")
 }
 fn command(args: &[&str]) -> Command {
     let mut c = Command::new(args[0]);

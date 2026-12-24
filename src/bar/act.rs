@@ -432,10 +432,10 @@ impl Bar {
         }
         self.mail.job(super::apps::list, |b: &mut Bar, all| b.apps = Rc::new(all));
         // Projects are listed once when the list opens, files are looked up as the name is typed.
-        self.mail.job(|| crate::files::run("projects", "", "").unwrap_or_default(), |b: &mut Bar, t| b.projects = files(&t));
+        self.mail.job(|| crate::system::files::run("projects", "", "").unwrap_or_default(), |b: &mut Bar, t| b.projects = files(&t));
         // Visited pages are read from Chrome's own file each time the list opens, and searched here.
         if self.personal {
-            self.mail.job(crate::history::run, |b: &mut Bar, t| if let Ok(v) = serde_json::from_str(&t) { b.past = Past::read(&v) })
+            self.mail.job(crate::chrome::history::run, |b: &mut Bar, t| if let Ok(v) = serde_json::from_str(&t) { b.past = Past::read(&v) })
         }
     }
     pub fn make_choices(&mut self) {
@@ -468,7 +468,7 @@ impl Bar {
         self.files_busy = true;
         let q = self.query.clone();
         let words = q.clone();
-        self.mail.job(move || crate::files::run("find", &words, "").unwrap_or_default(), move |b: &mut Bar, text| {
+        self.mail.job(move || crate::system::files::run("find", &words, "").unwrap_or_default(), move |b: &mut Bar, text| {
             b.files_busy = false;
             if b.query == q {
                 b.files = files(&text)
@@ -662,7 +662,7 @@ impl Bar {
     pub fn set_light(&mut self, v: f64) {
         let v = v.round() as i64;
         self.light = Some(v);
-        let _ = self.lamps.send(crate::system::Lit::Screen(v));
+        let _ = self.lamps.send(crate::system::machine::Lit::Screen(v));
     }
     /// Keys of the keyboard: the same steps as the wheel, down to 1 %, then silence.
     pub fn nudge_light(&mut self, up: bool) {
@@ -686,7 +686,7 @@ impl Bar {
     pub fn set_key_light(&mut self, v: i64) {
         if let Some(k) = &mut self.key_light {
             k.0 = v;
-            let _ = self.lamps.send(crate::system::Lit::Keys(v));
+            let _ = self.lamps.send(crate::system::machine::Lit::Keys(v));
         }
     }
     pub fn night(&mut self, k: i64) {

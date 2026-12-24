@@ -1,7 +1,7 @@
 //! What the programs of the session say: those that play (MPRIS), those that have an icon (StatusNotifier) and its menu, and the
 //! notifications, which the bar receives itself.
 use super::bar::{now, Bar};
-use super::bus::{everything, number, text, Bus, Map, Read, Work};
+use crate::system::bus::{everything, number, text, Bus, Map, Read, Work};
 use super::core::Mail;
 use super::find::Player;
 use std::collections::HashMap;
@@ -108,10 +108,10 @@ fn picture(v: &Value) -> Option<Raw> {
 }
 
 // ---- Icons of programs ---------------------------------------------------------------------------------
-#[derive(Default)]
 struct Watcher {
     items: std::sync::Arc<Mutex<Vec<String>>>,
-    fresh: Option<std::sync::mpsc::Sender<String>>,
+    fresh: std::sync::mpsc::Sender<String>,
+    bus: Bus,
 }
 #[zbus::interface(name = "org.kde.StatusNotifierWatcher")]
 impl Watcher {
@@ -122,9 +122,9 @@ impl Watcher {
         if !all.contains(&item) {
             all.push(item.clone())
         }
-        if let Some(f) = &self.fresh {
-            let _ = f.send(item);
-        }
+        let _ = self.fresh.send(item);
+        // (whoever reads them sleeps until something is said)
+        self.bus.ask(|_| {})
     }
     fn register_status_notifier_host(&self, _service: String) {}
     #[zbus(property)]
@@ -213,7 +213,7 @@ pub fn open(mail: &Mail<Bar>) -> Bus {
 fn work(bus: &Bus, line: Receiver<Work>, mail: &Mail<Bar>) -> zbus::Result<()> {
     let items = std::sync::Arc::new(Mutex::new(Vec::new()));
     let (fresh, came) = std::sync::mpsc::channel();
-    let build = Builder::session().and_then(|b| b.serve_at(NOTES_PATH, Notes { mail: mail.clone(), last: 0.into() })).and_then(|b| b.serve_at(WATCHER_PATH, Watcher { items: items.clone(), fresh: Some(fresh) }));
+    let build = Builder::session().and_then(|b| b.serve_at(NOTES_PATH, Notes { mail: mail.clone(), last: 0.into() })).and_then(|b| b.serve_at(WATCHER_PATH, Watcher { items: items.clone(), fresh, bus: bus.clone() }));
     let item_rule = format!("type='signal',interface='{ITEM}'");
     let c = bus.listen(build, &["type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged'", "type='signal',path='/org/mpris/MediaPlayer2'", &item_rule])?;
     // The one that is there already keeps its place; when it goes, the bar takes it.
@@ -244,6 +244,7 @@ fn work(bus: &Bus, line: Receiver<Work>, mail: &Mail<Bar>) -> zbus::Result<()> {
         all.into_iter().for_each(|i| add(i, &mut owners))
     }
     for w in line {
+        came.try_iter().for_each(|i| add(i, &mut owners));
         let m = match w {
             Work::Do(f) => {
                 f(&c);
@@ -278,7 +279,6 @@ fn work(bus: &Bus, line: Receiver<Work>, mail: &Mail<Bar>) -> zbus::Result<()> {
         } else if let Some(name) = players.get(&from) {
             tell_player(name)
         }
-        came.try_iter().collect::<Vec<_>>().into_iter().for_each(|i| add(i, &mut owners));
     }
     Ok(())
 }

@@ -1,6 +1,6 @@
 //! Between the Chrome extension and the bar, on this computer only (127.0.0.1). The extension proves who it is by its
-//! origin, the bar by a secret made at each start.
-use crate::settings::{web_url, Settings};
+//! origin; the bar is in the same program.
+use crate::chrome::settings::{web_url, Settings};
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::io::{Read, Write};
@@ -9,7 +9,11 @@ use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-const PLACE: &str = "127.0.0.1:9999";
+#[cfg(not(test))]
+pub const PLACE: &str = "127.0.0.1:9999";
+/// (the tests run beside a bar)
+#[cfg(test)]
+pub const PLACE: &str = "127.0.0.1:9998";
 const SETTINGS: [&str; 11] = ["pin_tab", "unpin", "rename_pin", "reorder_pin", "set_bar", "pin_icon", "count_app", "set_clock", "set_spaces", "save_workspace", "delete_workspace"];
 const ORDERS: [&str; 22] = ["shape", "activate_tab", "close_tab", "create_tab", "navigate_active", "go_back", "go_forward", "reload", "focus_or_open_pinned", "focus_browser", "new_pane", "split_tab", "merge_panes", "duplicate_tab", "mute_tab", "discard_tab", "undo_close", "open_pin", "pin_native", "move_tab", "sound", "tuck"];
 const NAMED: [&str; 11] = ["shape", "sound", "tuck", "activate_tab", "close_tab", "split_tab", "duplicate_tab", "mute_tab", "discard_tab", "pin_native", "move_tab"];
@@ -24,7 +28,6 @@ struct State {
     orders: VecDeque<(Instant, Value)>,
 }
 pub struct Bridge {
-    secret: String,
     root: PathBuf,
     extension: String,
     keep_fullscreen: bool,
@@ -34,7 +37,6 @@ pub struct Bridge {
 struct Request {
     method: String,
     path: String,
-    query: String,
     headers: Vec<(String, String)>,
     body: usize,
     rest: Vec<u8>,
@@ -64,10 +66,10 @@ impl Request {
 }
 
 impl Bridge {
-    pub fn new(root: PathBuf, secret: String, settings: PathBuf, keep_fullscreen: bool) -> std::io::Result<Arc<Self>> {
+    pub fn new(root: PathBuf, settings: PathBuf, keep_fullscreen: bool) -> std::io::Result<Arc<Self>> {
         let extension = std::fs::read_to_string(root.join("extension-id"))?.trim().to_string();
         let state = State { settings: Settings::read(&settings), revision: 0, browser: None, tabs: Vec::new(), last: None, initialized: false, orders: VecDeque::new() };
-        Ok(Arc::new(Bridge { secret, root, extension, keep_fullscreen, state: Mutex::new(state), news: Condvar::new() }))
+        Ok(Arc::new(Bridge { root, extension, keep_fullscreen, state: Mutex::new(state), news: Condvar::new() }))
     }
 
     pub fn start(self: Arc<Self>) -> std::io::Result<()> {
@@ -120,10 +122,6 @@ impl Bridge {
         s.revision += 1;
         self.news.notify_all()
     }
-    /// An order of the bar. False: it is refused.
-    pub fn order(&self, order: Value) -> bool {
-        self.command(order).0 == 200
-    }
     /// What the bar has to know, as soon as it is something else than `since`; after ten seconds at most.
     pub fn next(&self, since: i64) -> (i64, Value) {
         let s = self.news.wait_timeout_while(self.lock(), Duration::from_secs(10), |s| s.revision == since).unwrap().0;
@@ -135,26 +133,12 @@ impl Bridge {
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap()
     }
-    fn is_bar(&self, r: &Request) -> bool {
-        let told = r.header("x-vanta-ui").as_bytes();
-        !self.secret.is_empty() && told.len() == self.secret.len() && told.iter().zip(self.secret.bytes()).fold(0, |d, (a, b)| d | (a ^ b)) == 0
-    }
-
     fn answer(&self, r: &mut Request, visit: &mut TcpStream) -> Answer {
         if r.header("host") != PLACE {
             return refuse(403);
         }
         match r.method.as_str() {
             "GET" => self.get(r),
-            "POST" if r.path == "/ui/command" => {
-                if !self.is_bar(r) {
-                    return refuse(403);
-                }
-                match body(r, visit, 65536) {
-                    Ok(b) => self.command(b),
-                    Err(code) => refuse(code),
-                }
-            }
             "POST" => {
                 if r.header("origin") != format!("chrome-extension://{}", self.extension) || r.header("x-vanta-bridge") != self.extension {
                     return refuse(403);
@@ -181,25 +165,6 @@ impl Bridge {
 
     fn get(&self, r: &Request) -> Answer {
         match r.path.as_str() {
-            "/ui/state" | "/ui/events" => {
-                if !self.is_bar(r) {
-                    return refuse(403);
-                }
-                let mut s = self.lock();
-                let events = r.path == "/ui/events";
-                if events {
-                    let since = r.query.split('&').find_map(|p| p.strip_prefix("since=")).unwrap_or("-1");
-                    let Ok(since) = since.parse::<i64>() else { return refuse(400) };
-                    s = self.news.wait_timeout_while(s, Duration::from_secs(10), |s| s.revision == since).unwrap().0
-                }
-                let mut told = json!({"tabs": s.pages(false), "popups": s.pages(true), "online": !s.silent(20)});
-                if events {
-                    told["revision"] = s.revision.into();
-                    told["settings"] = s.settings.data.clone();
-                    told["extension"] = self.extension.as_str().into()
-                }
-                json_answer(told)
-            }
             "/health" => json_answer(json!({"ready": true})),
             path => {
                 for (name, kind) in [("update.xml", "text/xml"), ("extension.crx", "application/x-chrome-extension")] {
@@ -212,8 +177,9 @@ impl Bridge {
         }
     }
 
-    fn command(&self, mut b: Value) -> Answer {
-        let Some(op) = b["op"].as_str().map(str::to_string) else { return refuse(400) };
+    /// An order of the bar. False: it is refused.
+    pub fn order(&self, mut b: Value) -> bool {
+        let Some(op) = b["op"].as_str().map(str::to_string) else { return false };
         let mut s = self.lock();
         if SETTINGS.contains(&op.as_str()) {
             let tabs = s.pages(false);
@@ -221,24 +187,23 @@ impl Bridge {
                 Ok(()) => {
                     s.revision += 1;
                     self.news.notify_all();
-                    json_answer(json!({}))
+                    true
                 }
-                Err("disk") => refuse(500),
-                Err(_) => refuse(400),
+                Err(_) => false,
             };
         }
         if op == "restore_workspace" {
-            let Some(panes) = s.settings.data["workspaces"].as_array().and_then(|w| w.iter().find(|w| w["name"] == b["name"])).map(|w| w["panes"].clone()) else { return refuse(400) };
+            let Some(panes) = s.settings.data["workspaces"].as_array().and_then(|w| w.iter().find(|w| w["name"] == b["name"])).map(|w| w["panes"].clone()) else { return false };
             b = json!({"op": op, "panes": panes})
         } else if !sound(&op, &b) {
-            return refuse(400);
+            return false;
         }
         if s.orders.len() == 64 {
             s.orders.pop_front();
         }
         s.orders.push_back((Instant::now(), b));
         self.news.notify_all();
-        json_answer(json!({}))
+        true
     }
 
     fn tabs(&self, tabs: Vec<Value>) -> Answer {
@@ -306,11 +271,10 @@ fn head(visit: &mut TcpStream) -> Option<Request> {
     let mut lines = text.split("\r\n");
     let mut first = lines.next()?.split(' ');
     let (method, target) = (first.next()?.to_string(), first.next()?);
-    let (path, query) = target.split_once('?').unwrap_or((target, ""));
-    let (path, query) = (path.to_string(), query.to_string());
+    let path = target.split('?').next()?.to_string();
     let headers: Vec<(String, String)> = lines.filter_map(|l| l.split_once(':')).map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_string())).collect();
     let body = headers.iter().find(|h| h.0 == "content-length").and_then(|h| h.1.parse().ok()).unwrap_or(0);
-    Some(Request { method, path, query, headers, body, rest: data[end + 4..].to_vec() })
+    Some(Request { method, path, headers, body, rest: data[end + 4..].to_vec() })
 }
 
 fn body(r: &mut Request, visit: &mut TcpStream, most: usize) -> Result<Value, u16> {
