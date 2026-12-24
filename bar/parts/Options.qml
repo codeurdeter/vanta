@@ -38,13 +38,13 @@ Column {
     Cells {
         width: parent.width
         Repeater {
-            model: [["alone", "Alone"], ["beside", "Beside"], ["below", "Below"], ["float", "Float"], ["bar", "Bar"]]
+            model: [["alone", "Alone"], ["beside", "Beside"], ["below", "Down"], ["float", "Float"], ["bar", "Bar"]]
             delegate: Choice {
                 id: choice
                 required property var modelData
                 readonly property bool other: on && options.first
                 readonly property string shape: !other ? modelData[0] : modelData[0] === "beside" ? "left" : modelData[0] === "below" ? "above" : modelData[0]
-                implicitHeight: 58; word: other && modelData[0] === "below" ? "Above" : modelData[1]; on: options.place === modelData[0]; enabled: !on && (modelData[0] !== "beside" && modelData[0] !== "below" || (options.together > 1 || options.hosts > 0) && !(options.many && modelData[0] === "below"))
+                implicitHeight: 58; word: modelData[1]; on: options.place === modelData[0]; enabled: !on && (modelData[0] !== "beside" && modelData[0] !== "below" || (options.together > 1 || options.hosts > 0) && !(options.many && modelData[0] === "below"))
                 onClicked: options.placed(modelData[0])
                 Item {
                     x: Px.at((parent.width - 40) / 2); y: Px.at(8); width: 40; height: 25
@@ -65,7 +65,7 @@ Column {
     // What Beside and Below are about, said before the click. In a wide bar, on the line of the other choices.
     component Said: Text {
         leftPadding: 12; rightPadding: 12; verticalAlignment: Text.AlignVCenter
-        text: options.together > 1 ? (options.many ? "Below: three pages at most" : "Beside, below: turns these " + options.together + " pages") : options.hosts > 0 ? (options.many ? "Beside: " : "Beside or below: ") + options.host : "Beside, below: from another tab"
+        text: options.together > 1 ? (options.many ? "Down: three pages at most" : "Beside, down: turns these " + options.together + " pages") : options.hosts > 0 ? (options.many ? "Beside: " : "Beside or down: ") + options.host : "Beside, down: from another tab"
         elide: Text.ElideRight; textFormat: Text.PlainText; font.pixelSize: 12; color: "#8b8b94"
     }
     Said { visible: !options.flat; width: parent.width; height: Px.at(22) }

@@ -238,10 +238,11 @@ function buildItems(tabs, clients, map, order) {
 // The four places a page can have, drawn: the parts of the screen as "x,y,w,h" from 0 to 1, its own one with a star.
 // The bar is one of these parts, always at the top left: a page can go under it as well as beside another one.
 // The places a page can have, as in the small maps of the list. The bar is only drawn where it matters.
-// The bar is in every drawing, always as wide ("="): one sees what is left for the pages.
+// The bar is in every drawing, always as wide ("="): one sees what is left for the pages. What floats is in the middle of the
+// screen, over the bar too.
 var shapes = {
     alone: "0,0,.2,1= .2,0,.8,1*", beside: "0,0,.2,1= .2,0,.4,1 .6,0,.4,1*", left: "0,0,.2,1= .2,0,.4,1* .6,0,.4,1", below: "0,0,.2,1= .2,0,.8,.5 .2,.5,.8,.5*", above: "0,0,.2,1= .2,0,.8,.5* .2,.5,.8,.5",
-    float: "0,0,.2,1= .2,0,.8,1 .36,.22,.48,.56*", bar: "0,0,.2,.4= .2,0,.8,1 0,.4,.2,.6*"
+    float: "0,0,.2,1= .2,0,.8,1 .14,.24,.72,.52*", bar: "0,0,.2,.4= .2,0,.8,1 0,.4,.2,.6*"
 }
 // Where a row is on the screen, drawn the same way, for a page shown together with others, one that floats and the one
 // at the bottom of the bar. Nothing for the rest.
