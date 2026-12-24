@@ -5,8 +5,19 @@ edition = "2021"
 description = "Everything the bar needs that is not drawing, in one small program"
 
 [dependencies]
+libc = "0.2"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "ico"] }
+libloading = "0.8"
+pulseaudio = "0.3"
+resvg = { version = "0.45", default-features = false }
+swash = "0.2"
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
+wayland-protocols-hyprland = { version = "1", features = ["client"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+xkbcommon = { version = "0.8", default-features = false }
 rusqlite = { version = "0.37", default-features = false, features = ["bundled"] }
-rustix = { version = "1", features = ["fs", "process"] }
+rustix = { version = "1", features = ["event", "fs", "mm", "net", "pipe", "process", "time"] }
 serde_json = "1"
 sha2 = "0.10"
 unicode-normalization = "0.1"

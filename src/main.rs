@@ -13,6 +13,7 @@
 //!   stop PID                      ends a program and waits until it is gone
 //!   pack SOURCE FOLDER            the signed extension, for the installer
 mod ask;
+mod bar;
 mod battery;
 mod bridge;
 mod clip;
@@ -31,7 +32,16 @@ use serde_json::Value;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+type Ears = Box<dyn Fn(Value) + Send + Sync>;
+static EARS: std::sync::OnceLock<Ears> = std::sync::OnceLock::new();
+/// In the bar itself, news go straight to it.
+pub fn hear(ears: Ears) {
+    let _ = EARS.set(ears);
+}
 pub fn tell(event: Value) {
+    if let Some(ears) = EARS.get() {
+        return ears(event);
+    }
     let mut out = std::io::stdout().lock();
     // The bar is gone: nothing left to do.
     if writeln!(out, "{event}").and_then(|_| out.flush()).is_err() {
@@ -66,6 +76,7 @@ fn main() {
     let w = |n: usize| word.get(n).map_or("", String::as_str);
     let result: Result<String, String> = match w(0) {
         "start" => start::run(w(1)),
+        "bar" => start::bar(w(1)),
         "link" => link::run(),
         "page" => start::order(&["page", w(1)]),
         o @ ("toggle" | "url" | "night" | "pane" | "merge" | "search" | "split" | "close" | "settings" | "keys") => start::order(&[o]),

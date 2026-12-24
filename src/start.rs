@@ -22,9 +22,9 @@ pub fn private(dir: &Path) -> Result<(), String> {
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).map_err(|e| format!("{}: {e}", dir.display()))
 }
 
-pub fn run(extension: &str) -> Result<String, String> {
+/// The settings of the user, and where the bridge has what it needs.
+fn places(extension: &str) -> Result<(PathBuf, PathBuf), String> {
     env("HYPRLAND_INSTANCE_SIGNATURE").ok_or("Start inside Hyprland.")?;
-    let root = root()?;
     let data = folder("XDG_CONFIG_HOME", ".config").join("vanta");
     private(&data)?;
     let known = |dir: &Path| std::fs::metadata(dir.join("extension-id")).is_ok_and(|f| f.len() > 0);
@@ -38,14 +38,36 @@ pub fn run(extension: &str) -> Result<String, String> {
     };
     // Open pages and their places, to find them again after a restart.
     private(&folder("XDG_STATE_HOME", ".local/state").join("vanta"))?;
+    Ok((data, bridge))
+}
+fn secret() -> Result<String, String> {
     let mut secret = [0u8; 32];
     std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut secret)).map_err(|e| e.to_string())?;
+    Ok(secret.iter().map(|b| format!("{b:02x}")).collect())
+}
+/// The bar, in this program.
+pub fn bar(extension: &str) -> Result<String, String> {
+    let (data, root) = places(extension)?;
+    let secret = env("VANTA_UI_TOKEN").map_or_else(secret, Ok)?;
+    let settings = env("VANTA_SETTINGS_PATH").map_or_else(|| data.join("settings.json"), PathBuf::from);
+    let bridge = crate::bridge::Bridge::new(root, secret, settings, env("VANTA_KEEP_FULLSCREEN").is_none_or(|v| v == "1")).map_err(|e| format!("bridge: {e}"))?;
+    bridge.clone().start().map_err(|e| format!("bridge: {e}"))?;
+    crate::bar::run::run(bridge)
+}
+/// The bar, or the one written in QML that came before it: with VANTA_BAR=qml, or while the file "old-bar" is next to the settings.
+pub fn run(extension: &str) -> Result<String, String> {
+    let old = folder("XDG_CONFIG_HOME", ".config").join("vanta/old-bar").exists() || env("VANTA_BAR").as_deref() == Some("qml");
+    if old && which("qs").or_else(|| which("quickshell")).is_some() { old_bar(extension) } else { bar(extension) }
+}
+fn old_bar(extension: &str) -> Result<String, String> {
+    let root = root()?;
+    let (data, bridge) = places(extension)?;
     let mut bar = quickshell(&root)?;
     bar.env("VANTA_BIN", std::env::current_exe().map_err(|e| e.to_string())?)
         .env("VANTA_BRIDGE_ROOT", bridge)
         .env("VANTA_KEEP_FULLSCREEN", env("VANTA_KEEP_FULLSCREEN").unwrap_or_else(|| "1".into()))
         .env("VANTA_SETTINGS_PATH", data.join("settings.json"))
-        .env("VANTA_UI_TOKEN", secret.iter().map(|b| format!("{b:02x}")).collect::<String>())
+        .env("VANTA_UI_TOKEN", secret()?)
         // The compositor closes its socket after every answer, which Quickshell reports as an error.
         .env("QT_LOGGING_RULES", ["quickshell.io.socket.warning=false".into()].into_iter().chain(env("QT_LOGGING_RULES")).collect::<Vec<String>>().join(";"));
     Err(bar.exec().to_string())
@@ -53,6 +75,13 @@ pub fn run(extension: &str) -> Result<String, String> {
 
 /// Tells something to the bar that runs.
 pub fn order(words: &[&str]) -> Result<String, String> {
+    use std::io::Write;
+    if let Ok(mut line) = std::os::unix::net::UnixStream::connect(crate::bar::run::door()) {
+        let _ = line.set_read_timeout(Some(Duration::from_secs(3)));
+        let mut said = String::new();
+        let ok = writeln!(line, "{}", words.join(" ").replace('\n', " ")).is_ok() && line.read_to_string(&mut said).is_ok() && said == "ok\n";
+        return if ok { Ok(String::new()) } else { Err("The bar did not answer.".into()) };
+    }
     let said = quickshell(&root()?)?.args(["ipc", "call", "vanta"]).args(words).output().map_err(|e| e.to_string())?;
     let text = String::from_utf8_lossy(&said.stdout).trim().to_string();
     if !said.status.success() || words[0] == "page" && text != "ok" {

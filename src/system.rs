@@ -38,6 +38,11 @@ impl Lamp {
     }
 }
 
+pub enum Lit {
+    Screen(i64),
+    Keys(i64),
+    TellKeys,
+}
 impl System {
     pub fn new() -> Self {
         System { screen: lamp("backlight", |_| true), keys: lamp("leds", |n| n.contains("kbd_backlight")), bus: Mutex::new(None), asked: Mutex::new(None) }
@@ -74,6 +79,26 @@ impl System {
         }
     }
 
+    /// Orders for the lamps, away from the bar: each takes a few milliseconds, and while one is pulled only the last value counts.
+    pub fn orders(&'static self) -> std::sync::mpsc::Sender<Lit> {
+        let (to, line) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            while let Ok(first) = line.recv() {
+                let (mut screen, mut keys, mut told) = (None, None, false);
+                for one in std::iter::once(first).chain(std::iter::from_fn(|| line.try_recv().ok())) {
+                    match one {
+                        Lit::Screen(v) => screen = Some(v),
+                        Lit::Keys(v) => keys = Some(v),
+                        Lit::TellKeys => told = true,
+                    }
+                }
+                if let Some(v) = screen { self.set_screen(v) }
+                if let Some(v) = keys { self.set_keys(v) }
+                if told { self.tell_keys() }
+            }
+        });
+        to
+    }
     pub fn set_screen(&self, percent: i64) {
         let Some(l) = &self.screen else { return };
         let percent = percent.clamp(1, 100) as u32;

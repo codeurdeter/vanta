@@ -83,8 +83,12 @@ fn join(name: &str, password: &str) -> zbus::Result<String> {
     Ok(failed.into())
 }
 
+/// Nothing once connected, otherwise what went wrong.
+pub fn with(name: &str, password: &str) -> String {
+    join(name, password).unwrap_or_else(|e| crate::reason(&e))
+}
 pub fn run(name: &str) -> String {
     let mut password = String::new();
     let _ = std::io::stdin().read_line(&mut password);
-    join(name, password.trim_end_matches('\n')).unwrap_or_else(|e| crate::reason(&e))
+    with(name, password.trim_end_matches('\n'))
 }

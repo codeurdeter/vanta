@@ -120,6 +120,18 @@ impl Bridge {
         s.revision += 1;
         self.news.notify_all()
     }
+    /// An order of the bar. False: it is refused.
+    pub fn order(&self, order: Value) -> bool {
+        self.command(order).0 == 200
+    }
+    /// What the bar has to know, as soon as it is something else than `since`; after ten seconds at most.
+    pub fn next(&self, since: i64) -> (i64, Value) {
+        let s = self.news.wait_timeout_while(self.lock(), Duration::from_secs(10), |s| s.revision == since).unwrap().0;
+        (s.revision, self.told(&s))
+    }
+    fn told(&self, s: &State) -> Value {
+        json!({"tabs": s.pages(false), "popups": s.pages(true), "online": !s.silent(20), "settings": s.settings.data, "extension": self.extension})
+    }
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap()
     }
