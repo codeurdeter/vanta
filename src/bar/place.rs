@@ -1199,6 +1199,10 @@ impl Bar {
         let mut calls: Vec<String> = idle.iter().filter(|w| w.view_name != "special:spare").map(|w| move_call(&w.address, "\"special:spare\"", false)).collect();
         // Full screen long before it is needed: what Chrome says about it is said to nobody.
         calls.extend(idle.iter().filter(|w| w.full_client != 2).map(|w| strip_call(&w.address)));
+        // It opened on the screen all the same, before it had its title: what was there comes back.
+        if idle.iter().any(|w| w.focus == 0 && w.view_name != "special:spare") {
+            calls.push(match self.focused().map(|f| f.address.clone()) { Some(a) => focus_call(&a), None => empty_view() })
+        }
         self.dispatch(calls)
     }
     pub fn spare_taken(&mut self) {

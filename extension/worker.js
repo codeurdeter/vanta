@@ -21,9 +21,17 @@ function keepSpare() {
     try {
       const [one,...more]=await spares();
       if(!one) {
-        const w=await chrome.windows.create({url:blank(),type:'normal',focused:false});
+        // It is known by its title, which a new window only has a moment after it is shown. So the page is loaded first, unseen behind
+        // the one of another window, and leaves it with its title.
+        // (one that stayed there, when the extension was stopped in the middle, is used first)
+        const [home]=await browserWindows();
+        const left=(await chrome.windows.getAll({windowTypes:['normal'],populate:true})).filter(w=>!w.incognito).flatMap(w=>w.tabs||[]).find(isBlank);
+        let id=left?.id ?? (home?(await chrome.tabs.create({windowId:home.id,url:blank(),active:false})).id:null);
+        for(let n=0;id!==null && n<60 && !(await chrome.tabs.get(id)).title?.includes('ready');n++) await new Promise(r=>setTimeout(r,25));
+        const w=await chrome.windows.create({...(id===null?{url:blank()}:{tabId:id}),type:'normal',focused:false});
         // Asleep, it could not leave at once.
-        if(w?.tabs?.[0]) await chrome.tabs.update(w.tabs[0].id,{autoDiscardable:false});
+        id??=w?.tabs?.[0]?.id;
+        if(id) await chrome.tabs.update(id,{autoDiscardable:false});
       }
       for(const w of more) await chrome.windows.remove(w.id);
     } catch {} finally {keeping=null;}
@@ -327,7 +335,8 @@ if(typeof module!=='undefined' && module.exports) {
   chrome.tabs.onRemoved.addListener(id=>{taken.delete(id);sounds.delete(id);frames.delete(id);shapes.delete(id);});
   chrome.windows.onBoundsChanged?.addListener(hideStrip);
   // A new version waits for a moment without work, which never comes here: it takes over at once.
-  chrome.runtime.onUpdateAvailable.addListener(()=>chrome.runtime.reload());
+  // (its empty window goes first: Chrome would leave a new tab in its place)
+  chrome.runtime.onUpdateAvailable.addListener(async()=>{keepFull=false; for(const w of await spares()) await chrome.windows.remove(w.id).catch(()=>{}); chrome.runtime.reload();});
   chrome.alarms.create('vanta',{periodInMinutes:0.5});
   // "Download started. To see it, exit full screen": Chrome shows its downloads only in the strip that is hidden here.
   chrome.downloads?.setUiOptions?.({enabled:false}).catch(()=>{});
