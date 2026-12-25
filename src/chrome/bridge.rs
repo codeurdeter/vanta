@@ -15,7 +15,7 @@ pub const PLACE: &str = "127.0.0.1:9999";
 #[cfg(test)]
 pub const PLACE: &str = "127.0.0.1:9998";
 const SETTINGS: [&str; 11] = ["pin_tab", "unpin", "rename_pin", "reorder_pin", "set_bar", "pin_icon", "count_app", "set_clock", "set_spaces", "save_workspace", "delete_workspace"];
-const ORDERS: [&str; 22] = ["shape", "activate_tab", "close_tab", "create_tab", "navigate_active", "go_back", "go_forward", "reload", "focus_or_open_pinned", "focus_browser", "new_pane", "split_tab", "merge_panes", "duplicate_tab", "mute_tab", "discard_tab", "undo_close", "open_pin", "pin_native", "move_tab", "sound", "tuck"];
+const ORDERS: [&str; 23] = ["take", "shape", "activate_tab", "close_tab", "create_tab", "navigate_active", "go_back", "go_forward", "reload", "focus_or_open_pinned", "focus_browser", "new_pane", "split_tab", "merge_panes", "duplicate_tab", "mute_tab", "discard_tab", "undo_close", "open_pin", "pin_native", "move_tab", "sound", "tuck"];
 const NAMED: [&str; 11] = ["shape", "sound", "tuck", "activate_tab", "close_tab", "split_tab", "duplicate_tab", "mute_tab", "discard_tab", "pin_native", "move_tab"];
 
 struct State {
@@ -247,6 +247,7 @@ fn sound(op: &str, b: &Value) -> bool {
         && (none("play") || b["play"].is_boolean())
         && (none("step") || matches!(b["step"].as_i64(), Some(1 | -1)))
         && (none("time") || b["time"].as_f64().is_some_and(|t| (0.0..1e9).contains(&t)))
+        && (op != "take" || web_url(&b["url"]) && b["title"].is_string())
         && (op != "move_tab" || b["index"].as_i64().is_some_and(|i| i >= 0))
         && (none("windowId") || b["windowId"].is_i64())
         && (none("url") || web_url(&b["url"]) || b["url"].as_str().is_some_and(|u| u.starts_with("chrome://")))

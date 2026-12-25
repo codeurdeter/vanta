@@ -10,7 +10,9 @@ async function browserWindows() {
 // A window that is always open, empty and out of sight: a page that goes alone finds it ready. Nothing has to be opened, and
 // what Chrome writes over every new full screen window ("To exit full screen...") has come and gone long before.
 const blank=()=>chrome.runtime?.getURL?.('spare.html');
-const isBlank=t=>!!t && (t.pendingUrl||t.url||'-')===blank();
+// A page that was just given to it: what was asked, until Chrome says it too.
+const taken=new Map();
+const isBlank=t=>!!t && !taken.has(t.id) && (t.pendingUrl||t.url||'-')===blank();
 async function spares() {return (await chrome.windows.getAll({windowTypes:['normal'],populate:true})).filter(w=>!w.incognito && w.tabs?.length===1 && isBlank(w.tabs[0]));}
 let keeping;
 function keepSpare() {
@@ -18,7 +20,11 @@ function keepSpare() {
   return keeping=(async()=>{
     try {
       const [one,...more]=await spares();
-      if(!one) await chrome.windows.create({url:blank(),type:'normal',focused:false});
+      if(!one) {
+        const w=await chrome.windows.create({url:blank(),type:'normal',focused:false});
+        // Asleep, it could not leave at once.
+        if(w?.tabs?.[0]) await chrome.tabs.update(w.tabs[0].id,{autoDiscardable:false});
+      }
       for(const w of more) await chrome.windows.remove(w.id);
     } catch {} finally {keeping=null;}
   })();
@@ -34,6 +40,21 @@ async function openWindow(page) {
   // The empty page leaves for a window of its own: the next one is ready.
   await chrome.windows.create({tabId:left,type:'normal',focused:false});
 }
+// A search or an address typed in the sidebar: the empty page becomes that page. The sidebar has already put its window on the screen.
+async function take({url,title}) {
+  if(!(await spares()).length) await keeping;
+  const [spare]=await spares();
+  if(!spare) return openWindow({url});
+  const id=spare.tabs[0].id;
+  taken.set(id,{url,title}); lastWindowId=spare.id;
+  const left=await Promise.race([chrome.runtime.sendMessage({go:url,tab:id}).catch(()=>false),new Promise(r=>setTimeout(r,80))]);
+  if(!left) await chrome.tabs.update(id,{url});
+  await chrome.tabs.update(id,{autoDiscardable:true});
+  // The next one is made ready once this page is there, never while it loads.
+  nextSpare(3000);
+}
+let nextTimer;
+function nextSpare(ms) {clearTimeout(nextTimer); nextTimer=setTimeout(()=>{nextTimer=null; keepSpare();},ms);}
 // F11 or "exit full screen" would bring back a second tab strip beside the sidebar.
 let keepFull=false;
 async function hideStrip(w) {
@@ -154,8 +175,9 @@ async function state() {
   for(const w of wins) hideStrip(w);
   // Small windows are told apart: those opened by a page (sign-in, payment) float, the others are at the bottom of the sidebar.
   const small=(await chrome.windows.getAll({windowTypes:['popup'],populate:true})).filter(w=>!w.incognito);
+  const now=t=>t.url===blank() && taken.get(t.id) || t;
   return Promise.all(wins.concat(small).flatMap(w=>(w.tabs||[]).map(async t=>({
-    id:t.id,title:t.title,url:t.url,favIconUrl:await icon(t),active:t.active&&w.id===focusedId,paneActive:t.active,popup:w.type==='popup',
+    id:t.id,title:now(t).title,url:now(t).url,favIconUrl:await icon(t),active:t.active&&w.id===focusedId,paneActive:t.active,popup:w.type==='popup',
     windowId:w.id,audible:t.audible,discarded:t.discarded,index:t.index,pinned:t.pinned,muted:!!t.mutedInfo?.muted,loading:t.status==='loading',...(sounds.get(t.id) && {sound:sounds.get(t.id)}),...(shapes.get(t.id) && {fill:shapes.get(t.id)})
   }))));
 }
@@ -175,6 +197,7 @@ async function execute(c) {
     return sound(c.id,Object.keys(ask).length?ask:null);
   }
   if(c.op==='shape') return shape(c.id);
+  if(c.op==='take') return take(c);
   const wins=await browserWindows(), w=wins.find(w=>w.id===lastWindowId);
   const small=(await chrome.windows.getAll({windowTypes:['popup'],populate:true})).filter(w=>!w.incognito);
   const tabs=wins.concat(small).flatMap(w=>w.tabs||[]), selected=tabs.find(t=>t.id===c.id);
@@ -183,7 +206,12 @@ async function execute(c) {
   if(c.op==='new_pane' || (!w && ['create_tab','focus_browser','focus_or_open_pinned'].includes(c.op))) {
     return openWindow({url:c.url||'chrome://newtab/'});
   }
-  if(c.op==='undo_close') { await chrome.sessions.restore(); return; }
+  if(c.op==='undo_close') {
+    // (never the empty window, which is closed too when there are two)
+    const last=(await chrome.sessions.getRecentlyClosed()).find(s=>s.tab?s.tab.url!==blank():s.window?.tabs?.some(t=>t.url!==blank()));
+    if(last) await chrome.sessions.restore((last.tab||last.window).sessionId);
+    return;
+  }
   if(c.op==='restore_workspace') {
     // Restore pages in new windows, never close existing tabs; exact geometry belongs to the compositor.
     for(const urls of c.panes||[]) {
@@ -275,7 +303,7 @@ async function loop() {
         const {commands,needState,keepFullscreen}=await send('/poll',{});
         if(keepFullscreen!==keepFull) {keepFull=!!keepFullscreen; for(const w of await browserWindows()) await hideStrip(w);}
         if(needState) {lastSnapshot='';await publish();}
-        if(!commands.length) {for(const w of await browserWindows()) hideStrip(w); keepSpare();}
+        if(!commands.length) {for(const w of await browserWindows()) hideStrip(w); if(!nextTimer) keepSpare();}
         for(const c of commands) {try {await execute(c);} catch(e) {console.warn(e);}}
         // The next command does not wait for this report.
         if(commands.length) publish();
@@ -291,7 +319,12 @@ if(typeof module!=='undefined' && module.exports) {
   chrome.runtime.onMessage.addListener((m,sender)=>{if(sender.id===chrome.runtime.id && m.sound && sounds.has(sender.tab?.id)) sound(sender.tab.id).then(schedule); if(sender.id===chrome.runtime.id && m.shape && shapes.has(sender.tab?.id)) shape(sender.tab.id).then(schedule);});
   chrome.tabs.onUpdated.addListener((id,change)=>{if(sounds.has(id) && change.status==='complete') sound(id).then(schedule);if(shapes.has(id) && change.status==='complete') shape(id).then(schedule);if(['status','title','url','favIconUrl','audible','mutedInfo','discarded','pinned'].some(k=>k in change))schedule();});
   for(const event of ['onCreated','onRemoved','onFocusChanged']) chrome.windows[event].addListener(schedule);
-  chrome.tabs.onRemoved.addListener(id=>{sounds.delete(id);frames.delete(id);shapes.delete(id);});
+  chrome.tabs.onUpdated.addListener((id,change,t)=>{
+    if(taken.has(id) && change.status==='complete' && t.url!==blank()) {taken.delete(id); if(nextTimer) nextSpare(400);}
+    // The empty page is no visit.
+    if(change.status==='complete' && t.url===blank()) chrome.history?.deleteUrl({url:blank()}).catch(()=>{});
+  });
+  chrome.tabs.onRemoved.addListener(id=>{taken.delete(id);sounds.delete(id);frames.delete(id);shapes.delete(id);});
   chrome.windows.onBoundsChanged?.addListener(hideStrip);
   // A new version waits for a moment without work, which never comes here: it takes over at once.
   chrome.runtime.onUpdateAvailable.addListener(()=>chrome.runtime.reload());

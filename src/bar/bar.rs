@@ -12,7 +12,7 @@ use std::sync::Arc;
 /// Moments the bar waits for.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum T {
-    InSight, Propose, FileWait, AskedEnd, TypeLater, SpaceHold, WalkEnd, OldPins, ClosedEnd, UndoEnd, Remember, StartEnd, Reopen, Calm, Pairing,
+    InSight, Propose, FileWait, DraftEnd, SpaceHold, WalkEnd, OldPins, ClosedEnd, UndoEnd, Remember, StartEnd, Reopen, Calm, Pairing,
     OpeningEnd, FlashEnd, Reloading, DetachEnd, GridAgain, FloatHold, PushAgain, PushSoon, Strays, Grab, LowSoon, LowWatch, LowRead,
     LowHold, Hold, EdgeScroll, SoundNext, Tuck, Left, Stepping, NumbersEnd, FillHold, RoomSoon, EdgeRate, ClosingEnd, ChromeStart, LastMinute, Titles,
     Read, Heart, Status, Settled, ResizeRate, Taken, Levels, OptionsEnd, SashRest, Tick, DeckTick, NoteLife(u32), ZoomRest, Filling, PanelTick, Ages, DateRest, Warm(u8), Follow,
@@ -137,7 +137,6 @@ pub struct Bar {
     pub recent: Vec<String>,
     pub last_active: String,
     pub blank: bool,
-    pub seen: Vec<String>,
     pub walk: Option<Walk>,
     pub stepped: String,
     pub locked: HashSet<String>,
@@ -223,13 +222,19 @@ pub struct Bar {
     pub files_busy: bool,
     pub talk: Option<Talk>,
     pub talk_shown: bool,
+    /// The letters the choices were made for, and what was chosen for them until now.
+    pub choices_of: String,
+    pub habits: super::guess::Habits,
     pub asking: bool,
     pub fold_back: bool,
     pub clicked_away: bool,
-    pub type_next: bool,
     pub opening: Option<Vec<i64>>,
-    /// The tab asked for by "+", and the address that waits for it.
-    pub asked: Option<(Vec<i64>, String)>,
+    /// The new tab of "+": a row and bare ground, nothing of Chrome yet. Empty while its field waits for something, then the name of
+    /// what is going to take its place.
+    pub draft: Option<String>,
+    /// The empty window of Chrome that waits out of sight, since when it does; the one that was just given a page.
+    pub spare: Option<(Win, f64)>,
+    pub taken: Option<String>,
     pub taking: bool,
     pub options: String,
     pub menu: Option<super::view::Menu>,
@@ -361,6 +366,8 @@ pub fn move_call(address: &str, view: &str, follow: bool) -> String {
     format!("hl.dsp.window.move({{workspace={view},{},follow={follow}}})", win(address))
 }
 pub const EMPTY: &str = "\"emptynm\"";
+/// The row of the new tab, an empty place like those of Super+3 for all that moves rows.
+pub const DRAFT: &str = "gapnew";
 pub fn empty_view() -> String {
     "hl.dsp.focus({workspace=\"emptynm\"})".into()
 }
@@ -396,8 +403,19 @@ impl Bar {
     pub fn launch(&mut self, a: &App) {
         self.setting(json!({"op": "count_app", "id": a.id}));
         if a.id == "google-chrome" {
-            return self.new_page();
+            // Chosen in a new tab, it is Chrome itself that is wanted, with its own first page.
+            return match (self.draft.is_some(), self.online) {
+                (_, false) => {
+                    self.opens(&a.name);
+                    self.page = "";
+                    self.end_edit();
+                    self.start_chrome("")
+                }
+                (true, _) => self.fresh_page("chrome://newtab/", &a.name),
+                _ => self.new_page(),
+            };
         }
+        self.opens(&a.name);
         self.page = "";
         self.end_edit();
         if a.id == "foot" {
@@ -432,7 +450,7 @@ impl Bar {
         self.items.iter().filter(|i| i.low > 0.0).collect()
     }
     pub fn listed(&self) -> Vec<&Item> {
-        self.items.iter().filter(|i| i.low == 0.0 && (!i.gap() || self.blank && i.key == self.gap_at)).collect()
+        self.items.iter().filter(|i| i.low == 0.0 && (!i.gap() || self.blank && i.key == self.gap_at || i.key == DRAFT && self.draft.is_some())).collect()
     }
     /// Those that take the main part of the screen, one after the other.
     pub fn pages(&self) -> Vec<&Item> {
@@ -467,6 +485,14 @@ impl Bar {
 
     // ---- The rows ------------------------------------------------------------------------------
     pub fn refresh(&mut self) {
+        // The window that was waiting has its page: known at once, whatever its title still says.
+        if let Some(a) = self.taken.clone().filter(|a| self.win_at(a).is_some() && !self.map.values().any(|m| m == a)) {
+            let fresh = self.opening.as_ref().and_then(|o| self.tabs.iter().find(|t| !o.contains(&t.id) && !self.map.contains_key(&t.window)));
+            if let Some(window) = fresh.map(|t| t.window) {
+                self.map.insert(window, a);
+                self.blank = false
+            }
+        }
         // (without Chrome's list yet, the pairs known before a restart are kept)
         if !self.tabs.is_empty() || !self.starting {
             self.map = logic::map_windows(&self.tabs, &self.windows, &self.map)
@@ -474,7 +500,6 @@ impl Bar {
         if self.drag.is_some() {
             return;
         }
-        self.fill_asked();
         let mut next = self.build();
         let mut back: Option<String> = None;
         // Rows that were there before a restart, or before a close that is being undone.
@@ -507,8 +532,14 @@ impl Bar {
             if let Some(a) = next.iter().find(|i| !i.gap() && !i.hover && !self.known.contains(&i.key)).map(|i| i.key.clone()) {
                 let gap = std::mem::take(&mut self.gap_at);
                 self.order = self.order.iter().filter(|k| **k != a).map(|k| if *k == gap { a.clone() } else { k.clone() }).collect();
+                self.draft = None;
                 next = self.build()
             }
+        }
+        // Something that was already open came up instead.
+        if self.draft.is_some() && !self.blank {
+            self.forget_draft();
+            next = self.build()
         }
         // In the bar: after all the others, with their pages.
         let (low, mut next): (Vec<Item>, Vec<Item>) = next.into_iter().partition(|i| self.lows.contains_key(&i.key));
@@ -578,13 +609,14 @@ impl Bar {
         if let Some(i) = back.and_then(|k| self.find(&k)) {
             self.open(&i)
         }
-        if self.type_next && self.opening.is_none() {
-            self.type_next = false;
-            self.clock.restart(T::TypeLater, 60)
-        }
     }
     fn build(&mut self) -> Vec<Item> {
-        let next = logic::build_items(&self.tabs, &self.windows, &self.map, &self.order);
+        // (the window that has just been taken is no row before its page is told)
+        let early = self.taken.as_ref().filter(|a| !self.map.values().any(|m| m == *a));
+        let next = match early {
+            Some(a) => logic::build_items(&self.tabs, &self.windows.iter().filter(|w| w.address != *a).cloned().collect::<Vec<_>>(), &self.map, &self.order),
+            None => logic::build_items(&self.tabs, &self.windows, &self.map, &self.order),
+        };
         self.order = next.iter().map(|i| i.key.clone()).collect();
         next
     }
@@ -615,6 +647,10 @@ impl Bar {
         self.order = [keys, &rest].concat()
     }
     pub fn open_gap(&mut self, key: &str) {
+        if key == DRAFT {
+            return self.new_page();
+        }
+        self.forget_draft();
         self.page = "";
         self.end_edit();
         self.gap_at = key.into();
@@ -626,6 +662,9 @@ impl Bar {
         self.edit(true)
     }
     pub fn remove_gap(&mut self, key: &str) {
+        if key == DRAFT && self.draft.is_some() {
+            return self.drop_draft();
+        }
         self.order.retain(|k| k != key);
         let back = if self.gap_at == key { self.last_item("") } else { None };
         if self.gap_at == key {
@@ -635,6 +674,65 @@ impl Bar {
             Some(i) => self.open(&i),
             None => self.refresh(),
         }
+    }
+
+    // ---- A new tab, before anything is in it ----------------------------------------------
+    /// "+": at once a row, bare ground and the keyboard in the field, without waiting for anybody. A page, an application or a file
+    /// can be chosen there; the first one that opens takes the place. On an empty place already: that one is used.
+    pub fn new_page(&mut self) {
+        if !self.expanded {
+            (self.expanded, self.fold_back) = (true, true)
+        }
+        self.page = "";
+        if self.blank && self.gap_at == DRAFT {
+            self.draft = Some(String::new())
+        } else if !self.blank || self.gap_at.is_empty() {
+            let fold = std::mem::take(&mut self.fold_back);
+            self.drop_page();
+            self.fold_back = fold;
+            self.lay_draft("");
+            self.dispatch(vec![empty_view()]);
+            self.refresh()
+        }
+        self.type_address()
+    }
+    pub fn lay_draft(&mut self, said: &str) {
+        self.order.retain(|k| k != DRAFT);
+        self.order.push(DRAFT.into());
+        (self.filled, self.cleared, self.blank) = (false, false, true);
+        self.gap_at = DRAFT.into();
+        self.draft = Some(said.into());
+        if !said.is_empty() { self.clock.restart(T::DraftEnd, 20000) }
+    }
+    /// Something was chosen: if a new tab is there, it waits for it under its name, and no longer goes away by itself.
+    pub fn opens(&mut self, said: &str) {
+        if self.draft.is_some() && !said.is_empty() {
+            self.draft = Some(said.into());
+            self.clock.restart(T::DraftEnd, 20000)
+        }
+    }
+    pub fn forget_draft(&mut self) {
+        if self.draft.take().is_some() {
+            self.clock.stop(T::DraftEnd);
+            self.order.retain(|k| k != DRAFT);
+            if self.gap_at == DRAFT { self.gap_at.clear() }
+        }
+    }
+    /// Nothing was chosen: no trace of it, and the page of before is back.
+    pub fn drop_draft(&mut self) {
+        if self.draft.is_none() {
+            return;
+        }
+        self.forget_draft();
+        let page = std::mem::take(&mut self.page);
+        match self.last_item("").filter(|_| self.blank) {
+            Some(i) => self.open(&i),
+            None => {
+                self.end_edit();
+                self.refresh()
+            }
+        }
+        self.page = page
     }
 
     // ---- Spaces: named groups of rows ------------------------
@@ -661,11 +759,6 @@ impl Bar {
         }
         let gone = !self.last_active.is_empty() && !self.all.iter().any(|i| i.key == self.last_active);
         self.last_active = now.key.clone();
-        if self.walk.is_none() && !low {
-            let homes = &self.home_of;
-            self.seen.retain(|k| *k != now.key && homes.contains_key(k));
-            self.seen.insert(0, now.key.clone())
-        }
         if now.hover {
             self.last_float = now.key;
             return;
@@ -686,16 +779,18 @@ impl Bar {
             self.space = self.home_of[&now.key].clone()
         }
     }
-    /// Alt+Tab: every row, the floating ones too, in the order they were last seen; those not seen yet follow. While the key is
-    /// held the order does not change, and only the page where it is let go counts as seen.
+    /// Alt+Tab: down the list as it is in the bar, from the page on the screen, then from the top again; the floating rows too. While
+    /// the key is held the list is taken as it was, and only the page where it is let go counts as seen.
     pub fn tab_step(&mut self, by: i64) {
         if self.walk.is_none() {
             let rows: Vec<String> = self.items.iter().filter(|i| !i.gap() && i.low == 0.0).map(|i| i.key.clone()).collect();
-            let first = self.current().filter(|i| i.low == 0.0).map_or(String::new(), |i| i.key);
-            let known: Vec<String> = self.seen.iter().filter(|k| rows.contains(k)).cloned().collect();
-            let rest: Vec<String> = rows.into_iter().filter(|k| !known.contains(k)).collect();
-            let keys = [first.clone()].into_iter().chain(known.into_iter().chain(rest).filter(|k| *k != first)).collect();
-            self.walk = Some(Walk { keys, at: 0, recent: self.recent.clone() })
+            let now = self.current().filter(|i| i.low == 0.0).map_or(String::new(), |i| i.key);
+            // (from an empty place: before the first one, and after the last one)
+            let (keys, at) = match rows.iter().position(|k| *k == now) {
+                Some(at) => (rows, at),
+                None => ([String::new()].into_iter().chain(rows).collect(), 0),
+            };
+            self.walk = Some(Walk { keys, at, recent: self.recent.clone() })
         }
         let w = self.walk.as_mut().unwrap();
         let n = w.keys.len() as i64;
@@ -718,13 +813,13 @@ impl Bar {
         let key = w.keys[w.at].clone();
         let Some(item) = self.items.iter().find(|i| i.key == key) else { return };
         let hover = item.hover;
-        self.seen = [key.clone()].into_iter().chain(w.keys.into_iter().filter(|k| !k.is_empty() && *k != key)).collect();
         self.recent = (!hover).then(|| key.clone()).into_iter().chain(w.recent.into_iter().filter(|k| *k != key)).collect()
     }
     pub fn go_space(&mut self, id: &str, again: bool) {
         if id == self.space && !again && !self.blank {
             return;
         }
+        self.forget_draft();
         self.gap_at.clear();
         self.page = "";
         self.end_edit();
@@ -1056,12 +1151,17 @@ impl Bar {
         self.pages.focus_on("name", text, true)
     }
     pub fn open(&mut self, item: &Item) {
+        // (these two come over a page, or beside it)
+        if item.hover || item.low > 0.0 {
+            self.drop_draft()
+        }
         if item.hover {
             return self.show_float(item);
         }
         if item.kind == Kind::Gap {
             return self.open_gap(&item.key);
         }
+        self.forget_draft();
         self.page = "";
         self.end_edit();
         // In the bar: it takes the place of the page that was shown there, and the keyboard goes to it.

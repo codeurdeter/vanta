@@ -1,4 +1,5 @@
 //! What "Go to…" proposes for the letters that are typed, and the few things it reads by itself: addresses, sums, dates.
+use super::guess::{self, Habits, Name, Typed, OTHER, SEARCHED, SLIP};
 use super::logic::Item;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -86,6 +87,9 @@ pub struct App {
     pub command: Vec<String>,
     pub terminal: bool,
     pub class: String,
+    /// Its other names (in English, in French, of its command), and the words for what it does.
+    pub names: Vec<Name>,
+    pub about: Vec<Name>,
 }
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct File {
@@ -132,12 +136,20 @@ pub struct Choice {
 pub struct Past {
     pub sites: Vec<(String, String, String, f64)>,
     pub pages: Vec<(String, String, f64, String)>,
+    /// The words of each site and of its title; the title of the pages that are visited all the time.
+    names: Vec<(Vec<Name>, Vec<Name>)>,
+    often: Vec<Vec<Name>>,
 }
 impl Past {
+    pub fn new(sites: Vec<(String, String, String, f64)>, pages: Vec<(String, String, f64, String)>) -> Past {
+        let names = sites.iter().map(|s| (labels(&s.0), titles(&s.2))).collect();
+        let often = pages.iter().take_while(|p| p.2 >= 10.0).take(200).map(|p| titles(&p.1)).collect();
+        Past { sites, pages, names, often }
+    }
     pub fn read(v: &Value) -> Past {
         let s = |v: &Value| v.as_str().unwrap_or("").to_string();
         let list = |k: &str| v[k].as_array().cloned().unwrap_or_default();
-        Past { sites: list("sites").iter().map(|e| (s(&e[0]), s(&e[1]), s(&e[2]), e[3].as_f64().unwrap_or(0.0))).collect(), pages: list("pages").iter().map(|e| (s(&e[0]), s(&e[1]), e[2].as_f64().unwrap_or(0.0), s(&e[3]))).collect() }
+        Past::new(list("sites").iter().map(|e| (s(&e[0]), s(&e[1]), s(&e[2]), e[3].as_f64().unwrap_or(0.0))).collect(), list("pages").iter().map(|e| (s(&e[0]), s(&e[1]), e[2].as_f64().unwrap_or(0.0), s(&e[3]))).collect())
     }
 }
 #[derive(Clone, Debug, PartialEq)]
@@ -163,8 +175,11 @@ pub fn by_use(apps: &mut [App], used: &HashMap<String, i64>, usual: &[String]) {
 
 pub struct Around<'a> {
     pub items: &'a [Item],
-    /// Already in order of use.
+    /// Already in order of use, and how often each was opened.
     pub apps: &'a [App],
+    pub used: &'a HashMap<String, i64>,
+    pub habits: &'a Habits,
+    pub now: f64,
     pub actions: &'a [Action],
     pub files: &'a [File],
     pub past: &'a Past,
@@ -176,8 +191,39 @@ pub struct Around<'a> {
 fn words(t: &str) -> impl Iterator<Item = &str> {
     t.split(|c: char| c.is_whitespace() || c == '-')
 }
-/// Rows for what is typed. The first one is what Enter does. Commands of the bar never come first: they must be chosen on
-/// purpose. A project whose name starts with the query may.
+/// How much a thing is meant, from its name and from its use. `SEARCH_WORTH`: what comes above it is done by Enter rather than a search.
+const SEARCH_WORTH: f64 = 0.75;
+/// Below this, a thing only reminds of the letters.
+const MEANT: f64 = 0.6;
+fn worth(fit: f64, use_of: f64, kind: f64) -> f64 {
+    let v = fit + 0.05 * (1.0 + use_of.max(0.0)).ln() + kind;
+    if fit < MEANT { v.min(SEARCH_WORTH - 0.01) } else { v }
+}
+/// What was chosen, by a name that stays: a page that is open and the same one in the history are one thing.
+pub fn habit(c: &Choice) -> Option<String> {
+    let page = |url: &str| match web(url).map(|r| r.split_once('/').map_or("", |p| p.1)) {
+        Some("") => format!("@{}", short_url(url)),
+        _ => format!("h{url}"),
+    };
+    match &c.pick {
+        Pick::App(_) => Some(c.key.clone()),
+        Pick::Do(a) if !a.power => Some(c.key.clone()),
+        Pick::File(f) if f.project => Some(c.key.clone()),
+        Pick::Web { main: true, search: true, .. } => Some(SEARCHED.into()),
+        Pick::Web { url, main: false, search: false } if c.key.starts_with('h') => Some(page(url)),
+        Pick::Open(i) if i.tab() && web(&i.url).is_some() => Some(format!("@{}", short_url(&i.url))),
+        _ => None,
+    }
+}
+/// The rows that are already shown keep their order: what comes late (proposals of Google, files) goes after them.
+pub fn settled(shown: &[Choice], mut next: Vec<Choice>) -> Vec<Choice> {
+    let at: HashMap<&str, usize> = shown.iter().enumerate().map(|(n, c)| (&*c.key, n)).collect();
+    next.sort_by_key(|c| at.get(&*c.key).copied().unwrap_or(usize::MAX));
+    next
+}
+/// Rows for what is typed. The first one is what Enter does: the thing these letters most likely name, or a search when they name
+/// nothing. The search is always one of the first two. Commands of the bar only come first by their whole name, or once they were
+/// chosen for the same letters.
 pub fn choices(query: &str, a: &Around) -> Vec<Choice> {
     let new = |key: String, text: &str, pick| Choice { key, text: text.into(), value: String::new(), rest: String::new(), pick };
     let app = |p: &App| new(format!("a{}", p.id), &p.name, Pick::App(p.clone()));
@@ -185,7 +231,8 @@ pub fn choices(query: &str, a: &Around) -> Vec<Choice> {
     let action = |c: &Action| new(format!("c{}", c.id), &c.text, Pick::Do(c.clone()));
     let site = |url: String, search, main| Pick::Web { url, search, main };
     let typed = query.trim();
-    let q = plain(typed);
+    let t = Typed::new(typed);
+    let q = &*t.text;
     if q.is_empty() {
         let talk = (!a.talk.is_empty()).then(|| new("talk".into(), a.talk, Pick::Talk));
         return [new("new".into(), "New tab", Pick::New)].into_iter().chain(talk).chain(a.apps.iter().map(app)).collect();
@@ -193,43 +240,93 @@ pub fn choices(query: &str, a: &Around) -> Vec<Choice> {
     if let Some(total) = sum(query) {
         return vec![Choice { value: total.clone(), ..new("sum".into(), &format!("= {total}"), Pick::Sum) }, new("web".into(), &format!("Search “{typed}”"), site(to_url(query), false, true))];
     }
-    let address = to_url(query);
-    let search = address.starts_with(SEARCH);
-    let long = q.chars().count();
-    let starts = |p: &&App| { let name = plain(&p.name); long > 1 && (name.starts_with(&q) || name.char_indices().any(|(i, c)| (c.is_whitespace() || c == '-') && name[i + c.len_utf8()..].starts_with(&q))) };
-    let found: Vec<&App> = a.apps.iter().filter(|p| plain(&format!("{} {}", p.name, p.generic)).contains(&q)).collect();
-    let (best, other): (Vec<&App>, Vec<&App>) = found.into_iter().partition(|p| search && starts(p));
-    let paths = a.files.iter().filter(|f| plain(&f.name).contains(&q));
-    let (first, paths): (Vec<&File>, Vec<&File>) = paths.partition(|f| search && long > 2 && f.project && plain(&f.name).starts_with(&q));
-    let (known, pages) = visited(&q, a.past);
-    let open: Vec<Choice> = a.items.iter().filter(|i| !i.gap() && plain(&format!("{} {}", i.title, i.url)).contains(&q)).map(|i| new(i.key.clone(), &i.title, Pick::Open(i.clone()))).collect();
-    // Already open: go there rather than loading it once more.
-    let there = known.as_ref().and_then(|k| open.iter().position(|o| matches!(&o.pick, Pick::Open(i) if i.tab() && short_url(&i.url) == k.0)));
-    // A question mark, before or after, is for Claude; otherwise it comes second.
+    // A question mark, before or after, is for Claude; otherwise it comes after the search.
     let question = typed.strip_prefix('?').unwrap_or(typed).trim_start();
     let ask = a.ask.then(|| new("ask".into(), "Ask Claude", Pick::Ask(question.into())));
     if a.ask && typed.starts_with('?') {
         return ask.into_iter().filter(|_| !question.is_empty()).collect();
     }
+    let address = to_url(query);
+    let search = address.starts_with(SEARCH);
+    let long = q.chars().count();
     let main = new("web".into(), &if search { format!("Search “{typed}”") } else { format!("Go to {typed}") }, site(address, search, true));
-    // The whole name of a command: that command, before any search.
-    let (named, rest): (Vec<&Action>, Vec<&Action>) = a.actions.iter().partition(|c| long >= 4 && plain(&c.text) == q);
-    let mut out: Vec<Choice> = named.into_iter().map(action).chain(best.into_iter().map(app)).chain(first.into_iter().map(file)).chain(there.map(|n| open[n].clone())).chain(known.map(|k| k.1)).collect();
+    // A slip is only one if the word does not exist: one that was read on a page is meant as it is.
+    let mut read: Option<bool> = None;
+    let mut fit = |n: &Name| {
+        let f = guess::fit(&t, n);
+        let wrong = (OTHER..=SLIP).contains(&f) && f != 0.7 && f != 0.6;
+        if wrong && f > OTHER && *read.get_or_insert_with(|| t.name.words.len() == 1 && a.past.pages.iter().any(|p| p.3.split(|c: char| !c.is_alphanumeric()).any(|w| w == q))) { OTHER } else { f }
+    };
+    let mut meant: Vec<(f64, Choice)> = Vec::new();
+    let mut near: Vec<(f64, Choice)> = Vec::new();
+    let mut put = |v: f64, fit: f64, c: Choice| if fit >= OTHER { meant.push((v, c)) } else if fit > 0.0 { near.push((v, c)) };
+    // ---- Applications: by name, by the other names they have, by what they are for.
+    for p in a.apps {
+        let own = fit(&Name::new(&p.name)).max(p.names.iter().map(|n| fit(n) * 0.97).fold(0.0, f64::max));
+        let about = || p.about.iter().any(|n| long > 2 && n.words.iter().any(|w| w.starts_with(&*t.name.whole)) && !t.odd);
+        let f = if own >= OTHER { own } else if about() { OTHER } else if !t.odd && plain(&format!("{} {}", p.name, p.generic)).contains(q) { 0.3 } else { 0.0 };
+        // (a single letter names nothing, except what is opened often)
+        let used = a.used.get(&p.id).copied().unwrap_or(0) as f64;
+        let f = if long < 2 && used < 2.0 { f.min(0.3) } else { f };
+        if f > 0.0 { put(worth(f, used * 8.0, 0.08), f, app(p)) }
+    }
+    // ---- Projects by the start of their name.
+    let paths: Vec<&File> = a.files.iter().filter(|f| plain(&f.name).contains(q)).collect();
+    for f in paths.iter().filter(|f| f.project && long > 2) {
+        let v = fit(&Name::new(&f.name));
+        if v >= 0.95 { put(worth(v, 0.0, 0.0), v, file(f)) }
+    }
+    // ---- Pages: a site by its address or its title, then those that are often visited.
+    let open: Vec<Choice> = a.items.iter().filter(|i| !i.gap()).filter(|i| plain(&format!("{} {}", i.title, i.url)).contains(q) || i.kind == super::logic::Kind::Tab && t.long > 3 && fit(&Name::new(&short_url(&i.url).replace('.', " "))) >= MEANT).map(|i| new(i.key.clone(), &i.title, Pick::Open(i.clone()))).collect();
+    // Already open: go there rather than loading it once more.
+    let there = |host: &str| open.iter().find(|o| matches!(&o.pick, Pick::Open(i) if i.tab() && short_url(&i.url) == host)).cloned();
+    let (known, pages) = visited(&t, search, a.past, &mut fit);
+    for (v, f, host, c) in known {
+        // The address goes right behind the page: what is open may be far inside the site.
+        match there(&host).filter(|_| !host.is_empty()) {
+            Some(o) => {
+                put(v + 0.001, f, o);
+                if !search || f >= 0.93 { put(v, f, c) }
+            }
+            None => put(v, f, c),
+        }
+    }
+    // ---- Commands.
+    let mut orders: Vec<(f64, Choice)> = Vec::new();
+    if long > 1 {
+        for c in a.actions {
+            let f = if t.odd { 0.0 } else { fit(&Name::new(&c.text)).max(if c.tile.is_empty() { 0.0 } else { fit(&Name::new(c.tile)) }) };
+            let told = words(&plain(&format!("{} {}", c.text, c.words))).any(|w| w.starts_with(q)) || plain(&c.text).starts_with(q);
+            if f == 1.0 && long > 3 && search { orders.push((2.0, action(c))) } else if f >= OTHER || told { orders.push((f.min(0.7), action(c))) }
+        }
+    }
+    orders.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let habits = a.habits.parts(&t, a.now);
+    let part = |c: &Choice| habit(c).and_then(|h| habits.iter().find(|p| p.0 == h)).map_or(0.0, |p| 1.2 * p.1);
+    let by_worth = |list: &mut Vec<(f64, Choice)>| list.sort_by(|a, b| b.0.total_cmp(&a.0));
+    meant.iter_mut().for_each(|m| m.0 += part(&m.1));
+    by_worth(&mut meant);
+    by_worth(&mut near);
+    let sent: Vec<(f64, Choice)> = open.into_iter().map(|o| (0.45, o)).chain(orders).chain(near).chain(pages.into_iter().map(|p| (0.4, p))).map(|r| { let more = part(&r.1); (r.0 + more, r.1) }).collect();
+    // ---- The first row, the search, Claude, what else is meant, and all that only reminds of it.
+    let mark = SEARCH_WORTH + part(&main);
     let asked = typed.ends_with('?') && typed.trim_end_matches('?').trim_end() != "";
+    let mut out: Vec<Choice> = Vec::new();
+    // (an address is what it is, except the known one it is the start of)
+    let sure = |r: &&(f64, Choice)| if search { r.0 > mark } else { !r.1.rest.is_empty() };
+    if let Some(best) = meant.iter().chain(&sent).filter(sure).max_by(|a, b| a.0.total_cmp(&b.0).then(std::cmp::Ordering::Greater)) {
+        out.push(best.1.clone())
+    }
     match ask {
         Some(ask) if search && asked => out.extend([ask, main]),
         Some(ask) if search && long > 2 => out.extend([main, ask]),
         _ => out.push(main),
     }
-    if long > 1 {
-        out.extend(rest.into_iter().filter(|c| words(&plain(&format!("{} {}", c.text, c.words))).any(|w| w.starts_with(&q)) || plain(&c.text).starts_with(&q)).map(action))
-    }
-    out.extend(open.into_iter().enumerate().filter(|(n, _)| Some(*n) != there).map(|o| o.1));
+    out.extend(meant.into_iter().take(6).chain(sent).map(|r| r.1));
+    // Those two come from elsewhere, a moment later: last, so that nothing moves when they do.
     if search {
         out.extend(a.hints.iter().filter(|h| plain(&h.text) != q).take(5).map(|h| new(format!("s{}", h.text), &h.text, site(if h.url.is_empty() { format!("{SEARCH}{}", encoded(&h.text)) } else { h.url.clone() }, h.url.is_empty(), false))))
     }
-    out.extend(pages);
-    out.extend(other.into_iter().map(app));
     out.extend(paths.into_iter().map(file));
     // One row for each thing, whatever led to it.
     let mut seen = HashSet::new();
@@ -240,25 +337,50 @@ fn bare(url: &str) -> &str {
     let rest = web(url).unwrap_or(url);
     rest.strip_prefix("www.").unwrap_or(rest)
 }
-/// Best site for these letters with its host, then the pages that contain every word.
-fn visited(q: &str, past: &Past) -> (Option<(String, Choice)>, Vec<Choice>) {
-    let row = |host: String, text: &str, url: &str, value: String, rest: &str| (host, Choice { key: format!("h{url}"), text: text.into(), value, rest: rest.into(), pick: Pick::Web { url: url.into(), search: false, main: false } });
-    let (mut site, mut best, typed) = (None, 0.0, bare(q));
-    if !typed.is_empty() && !typed.contains(char::is_whitespace) {
-        for (host, url, title, score) in &past.sites {
-            if host == typed {
-                site = None;
-                break;
-            }
-            // The address itself, then one of its words (web.whatsapp.com), then its title.
-            let labels: Vec<&str> = host.split('.').collect();
-            let way = if host.starts_with(typed) { 4.0 } else if typed.chars().count() < 2 { 0.0 } else if labels[..labels.len() - 1].iter().any(|w| w.starts_with(typed)) { 2.0 } else if *score > 6.0 && plain(title).starts_with(typed) { 0.8 } else { 0.0 };
-            if way * score <= best || *score < 2.0 {
+/// A title often says the page, then the site, or the other way round; and how much is unread.
+fn titles(t: &str) -> Vec<Name> {
+    let t = t.trim_start();
+    let t = t.strip_prefix('(').and_then(|r| r.split_once(')')).filter(|r| r.0.bytes().all(|b| b.is_ascii_digit() || b == b'+')).map_or(t, |r| r.1);
+    let parts: Vec<&str> = [" - ", " – ", " — ", " | ", " · ", " : ", ": "].iter().find(|s| t.contains(**s)).map_or(vec![t], |s| t.split(*s).collect());
+    let mut out: Vec<Name> = [parts.first(), parts.last()].into_iter().flatten().map(|p| Name::new(p)).filter(|n| !n.whole.is_empty()).collect();
+    out.dedup();
+    out
+}
+/// The words of an address, without its end: "docs", "google". The last one is the site itself.
+fn labels(host: &str) -> Vec<Name> {
+    let all: Vec<&str> = host.split('.').collect();
+    let end = if all.len() > 2 && all[all.len() - 2].len() < 4 && all[all.len() - 1].len() < 3 { 2 } else { 1 };
+    all[..all.len().saturating_sub(end).max(1)].iter().map(|l| Name::new(l)).collect()
+}
+type Known = (f64, f64, String, Choice);
+/// What is known of these letters (worth, fit, host), then the pages that contain every word.
+fn visited(t: &Typed, search: bool, past: &Past, fit: &mut dyn FnMut(&Name) -> f64) -> (Vec<Known>, Vec<Choice>) {
+    let q = &*t.text;
+    let row = |text: &str, url: &str, value: String, rest: &str| Choice { key: format!("h{url}"), text: text.into(), value, rest: rest.into(), pick: Pick::Web { url: url.into(), search: false, main: false } };
+    let (mut known, typed) = (Vec::<Known>::new(), bare(q));
+    // (the first page of a site often leads to another address with the same title)
+    let twice = |known: &[Known], url: &str, title: &str| known.iter().any(|k| k.3.key[1..] == *url || !title.is_empty() && k.3.text == title && k.2 == short_url(url));
+    if !typed.is_empty() {
+        for ((host, url, title, score), names) in past.sites.iter().zip(&past.names) {
+            // (typed in full, it is an address already)
+            if *score < 2.0 || host == typed {
                 continue;
             }
-            best = way * score;
-            let rest = if way == 4.0 { &host[typed.len()..] } else { "" };
-            site = Some(row(host.clone(), if title.is_empty() { host } else { title }, url, if title.is_empty() { String::new() } else { host.clone() }, rest))
+            let own = names.0.last().map_or(0.0, |l| if t.odd { 0.0 } else { fit(l) });
+            // The address itself, one of its words (web.whatsapp.com), its title, then both together ("google docs").
+            let f = if host.starts_with(typed) { 0.95 }
+                else if !search || t.long < 2 { 0.0 }
+                else {
+                    let other = names.0.iter().rev().skip(1).map(|l| fit(l) * 0.9).fold(0.0, f64::max);
+                    let title = names.1.iter().map(|n| fit(n)).fold(0.0, f64::max);
+                    let title = if title == 1.0 || *score > 6.0 { title * 0.95 } else { 0.0 };
+                    let both = t.name.words.len() > 1 && t.name.words.iter().all(|w| names.0.iter().chain(&names.1).any(|n| n.words.iter().any(|n| n.starts_with(&**w))));
+                    (own * 0.98).max(other).max(title).max(if both { 0.8 } else { 0.0 })
+                };
+            if f >= OTHER * 0.9 {
+                let rest = if host.starts_with(typed) { &host[typed.len()..] } else { "" };
+                known.push((worth(f, *score, 0.0), f.max(OTHER), host.clone(), row(if title.is_empty() { host } else { title }, url, if title.is_empty() { String::new() } else { host.clone() }, rest)))
+            }
         }
     }
     // An address being typed goes on with its path.
@@ -266,26 +388,36 @@ fn visited(q: &str, past: &Past) -> (Option<(String, Choice)>, Vec<Choice>) {
         if let Some(p) = past.pages.iter().find(|p| p.2 >= 2.0 && bare(&p.0).to_lowercase().starts_with(typed)) {
             let short = bare(&p.0);
             if let Some(rest) = short.get(typed.len()..).filter(|r| !r.is_empty()) {
-                site = Some(row(short_url(&p.0), if p.1.is_empty() { short } else { &p.1 }, &p.0, String::new(), rest))
+                known.push((2.0, 1.0, String::new(), row(if p.1.is_empty() { short } else { &p.1 }, &p.0, String::new(), rest)))
             }
         }
     }
+    // A page that is opened all the time has a name too.
+    if search && t.long > 2 {
+        for (p, names) in past.pages.iter().zip(&past.often) {
+            let f = names.iter().map(|n| fit(n)).fold(0.0, f64::max) * 0.92;
+            if f >= MEANT && !twice(&known, &p.0, &p.1) {
+                known.push((worth(f, p.2, 0.0), f, String::new(), row(&p.1, &p.0, short_url(&p.0), "")))
+            }
+        }
+    }
+    known.sort_by(|a, b| b.0.total_cmp(&a.0));
+    known.truncate(if search { 4 } else { 1 });
     let words: Vec<&str> = q.split_whitespace().collect();
     let (mut pages, mut seen) = (Vec::new(), HashSet::new());
     if q.chars().count() > 1 {
-        let shown = site.as_ref().map(|s| s.1.key.clone());
         for (url, title, _, text) in &past.pages {
             if pages.len() >= 6 {
                 break;
             }
             let name = if title.is_empty() { url } else { title };
-            if shown.as_ref().is_some_and(|k| k[1..] == **url) || !words.iter().all(|w| text.contains(w)) || !seen.insert(name) {
+            if twice(&known, url, title) || !words.iter().all(|w| text.contains(w)) || !seen.insert(name) {
                 continue;
             }
-            pages.push(row(String::new(), name, url, short_url(url), "").1)
+            pages.push(row(name, url, short_url(url), ""))
         }
     }
-    (site, pages)
+    (known, pages)
 }
 
 // ---- Sums. Nothing is executed: numbers, + - * / ^ % and brackets are read here ---------------------------------

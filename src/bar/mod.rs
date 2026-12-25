@@ -4,6 +4,7 @@ mod apps;
 mod bar;
 mod core;
 mod find;
+mod guess;
 mod icons;
 mod jobs;
 mod logic;

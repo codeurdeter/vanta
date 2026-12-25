@@ -66,3 +66,50 @@ test('the shape of what fills a page comes from the frame on full screen, or fro
   assert.deepEqual(filled([{...none,full:true,holds:true},{...film,area:5,shape:3},film]),{shape:1.7778,loose:false});
   assert.deepEqual(filled([{...film,full:true,shape:2,area:1},film]),{shape:2,loose:false}); assert.equal(filled([null,undefined]),null);
 });
+
+test('a search goes to the empty window that waits, which is never told as a page, and leaves no trace of it', async () => {
+  let seq=30, answers=true;
+  const blank='chrome-extension://own/spare.html', said=[], updates=[];
+  let windows=[{id:1,type:'normal',focused:true,tabs:[{id:11,windowId:1,active:true,index:0,title:'A',url:'https://example.com/a'}]},{id:2,type:'normal',tabs:[{id:21,windowId:2,active:true,index:0,title:'Vanta spare, ready',url:blank}]}];
+  global.chrome={
+    runtime:{id:'own',getURL:p=>'chrome-extension://own/'+p,sendMessage:async m=>{said.push(m); if(!answers) throw Error('asleep'); return true;}},
+    windows:{
+      getAll:async q=>structuredClone(windows.filter(w=>!q?.windowTypes||q.windowTypes.includes(w.type))),
+      update:async()=>{},
+      create:async o=>{const id=++seq,t={id:++seq,windowId:id,active:true,index:0,title:'',url:o.url};windows.push({id,type:'normal',tabs:[t]});return {id,tabs:[t]};}
+    },
+    tabs:{update:async(id,o)=>{updates.push([id,o]);}}
+  };
+  const {setTimeout:later}=global; global.setTimeout=(f,ms)=>{const t=later(f,ms);t.unref?.();return t;};
+  try {
+    assert.deepEqual((await state()).map(t=>t.id),[11]);
+    // (the compositor gives it the keyboard before Chrome is told)
+    windows[0].focused=false; windows[1].focused=true;
+    await execute({op:'take',url:'https://www.google.com/search?q=chopin',title:'chopin'});
+    assert.deepEqual(said,[{go:'https://www.google.com/search?q=chopin',tab:21}]);
+    assert.ok(!updates.some(u=>u[1].url));
+    // Told at once under what was typed, before Chrome knows the page.
+    const row=(await state()).find(t=>t.id===21);
+    assert.equal(row.title,'chopin'); assert.equal(row.url,'https://www.google.com/search?q=chopin'); assert.ok(row.active);
+    Object.assign(windows[1].tabs[0],{url:'https://www.google.com/search?q=chopin',title:'chopin - Google Search'});
+    assert.equal((await state()).find(t=>t.id===21).title,'chopin - Google Search');
+    // Nothing is ready: a window of its own. Asleep: Chrome itself changes its page.
+    await execute({op:'take',url:'https://example.com/b',title:'b'});
+    assert.equal(windows.length,3); assert.equal(windows[2].tabs[0].url,'https://example.com/b');
+    windows.push({id:4,type:'normal',tabs:[{id:41,windowId:4,active:true,index:0,title:'Vanta spare',url:blank}]}); answers=false;
+    await execute({op:'take',url:'https://example.com/c',title:'c'});
+    assert.deepEqual(updates.find(u=>u[1].url),[41,{url:'https://example.com/c'}]);
+  } finally {global.setTimeout=later; delete global.chrome;}
+});
+
+test('a closed page comes back, never the empty window that was closed after it', async () => {
+  const back=[], blank='chrome-extension://own/spare.html';
+  global.chrome={
+    runtime:{getURL:p=>'chrome-extension://own/'+p},
+    windows:{getAll:async()=>[]},
+    sessions:{getRecentlyClosed:async()=>[{window:{sessionId:'w9',tabs:[{url:blank}]}},{tab:{sessionId:'t3',url:'https://example.com/a'}}],restore:async id=>back.push(id)}
+  };
+  await execute({op:'undo_close'});
+  assert.deepEqual(back,['t3']);
+  delete global.chrome;
+});

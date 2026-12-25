@@ -1,5 +1,5 @@
 //! The programs that can be opened, from their .desktop files.
-use super::find::App;
+use super::{find::App, guess::Name};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -44,7 +44,12 @@ fn read(text: &str, id: String, tongues: &[String]) -> Option<App> {
     }
     let raw = get("Exec").replace("\\\\", "\\");
     let command = command(&raw);
-    (!command.is_empty()).then(|| App { id, name: told("Name"), generic: told("GenericName"), icon: get("Icon").into(), command, terminal: get("Terminal") == "true", class: get("StartupWMClass").into() })
+    // Found by the name it shows, and by the others: in English, in French, of its file and of its command. Then what it does.
+    let last = |t: &str, by: char| t.rsplit(by).next().unwrap_or("").to_string();
+    let mut names: Vec<Name> = [get("Name").into(), get("Name[fr]").into(), last(&id, '.'), command.first().map_or(String::new(), |c| last(c, '/'))].iter().map(|n: &String| Name::new(n)).filter(|n| !n.whole.is_empty() && !["flatpak", "sh", "bash", "env", "python3", "java"].contains(&&*n.whole)).collect();
+    names.dedup();
+    let about = [get("GenericName").into(), get("GenericName[fr]").into(), told("GenericName")].into_iter().chain([get("Keywords"), get("Keywords[fr]")].iter().flat_map(|k| k.split(';').map(String::from))).map(|n: String| Name::new(&n)).filter(|n| !n.whole.is_empty()).collect();
+    (!command.is_empty()).then(|| App { id, name: told("Name"), generic: told("GenericName"), icon: get("Icon").into(), command, terminal: get("Terminal") == "true", class: get("StartupWMClass").into(), names, about })
 }
 /// The first file with a name hides those that come after it.
 pub fn list() -> Vec<App> {
@@ -90,6 +95,7 @@ mod tests {
         assert_eq!(command(r#"sh -c "a b \"c\"" 100%%"#), ["sh", "-c", r#"a b "c""#, "100%"]);
         let a = read("[Desktop Entry]\nType=Application\nName=Files\nName[fr]=Fichiers\nExec=pcmanfm %U\n[Desktop Action x]\nExec=no\nName=No", "pcmanfm".into(), &["fr_FR".into(), "fr".into()]).unwrap();
         assert_eq!((a.name.as_str(), a.command.len()), ("Fichiers", 1));
+        assert!(["files", "fichiers", "pcmanfm"].iter().all(|n| a.names.iter().any(|m| m.whole == *n)));
         assert!(read("[Desktop Entry]\nType=Application\nNoDisplay=true\nExec=x", "x".into(), &[]).is_none())
     }
 }

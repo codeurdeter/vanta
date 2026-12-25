@@ -33,7 +33,7 @@ fn at_call(address: &str, x: f64, y: f64) -> String {
     format!("hl.dsp.window.move({{x={x},y={y},{}}})", win(address))
 }
 /// Chrome is told that it is full screen, so that it hides its own tabs; its window keeps its place.
-fn strip_call(address: &str) -> String {
+pub fn strip_call(address: &str) -> String {
     format!("hl.dsp.window.fullscreen_state({{internal=0,client=2,action=\"set\",{}}})", win(address))
 }
 fn over_calls(address: &str, on: bool) -> Vec<String> {
@@ -1081,6 +1081,7 @@ impl Bar {
             return;
         }
         self.clock.restart(T::FillHold, 500);
+        self.forget_draft();
         self.page = "";
         self.end_edit();
         let shown: Vec<String> = self.floats().iter().filter(|f| f.shown).map(|f| f.address.clone()).collect();
@@ -1177,11 +1178,24 @@ impl Bar {
     }
 
     // ---- The empty window of Chrome that waits out of sight, and the menus of old programs --------------
+    /// It opens out of sight from the start. Said again when the settings of the compositor are read again; a rule is compared with the
+    /// whole title, which ends with the name of Chrome.
+    pub fn spare_rule(&mut self) {
+        self.hypr.ask("eval hl.window_rule({name=\"vanta-ready\", match={class=\"^google-chrome.*\", initial_title=\"^Vanta spare.*\"}, workspace=\"special:spare silent\", no_initial_focus=true})", |_, _| {})
+    }
     /// It is no page (extension/worker.js). Once a page has moved in it is one like any other, and comes to the screen as if it had
     /// just been opened.
     pub fn spare_out(&mut self, list: &mut Vec<Win>) {
-        let (idle, rest): (Vec<Win>, Vec<Win>) = list.drain(..).partition(|w| w.chrome() && w.title.starts_with("Vanta spare"));
+        // (the one that was just given a page keeps this title until the page has come)
+        let empty = |w: &Win| w.chrome() && w.title.starts_with("Vanta spare");
+        if self.taken.as_ref().is_some_and(|a| !list.iter().any(|w| w.address == *a && empty(w))) {
+            self.taken = None
+        }
+        let (idle, rest): (Vec<Win>, Vec<Win>) = list.drain(..).partition(|w| empty(w) && self.taken.as_ref() != Some(&w.address));
         *list = rest;
+        // "ready": its page listens (spare.js); an extension of before 3.12 only knows how to move a page into it.
+        let since = |w: &Win| self.spare.as_ref().filter(|s| s.0.address == w.address).map_or(now(), |s| s.1);
+        self.spare = idle.iter().find(|w| w.view_name == "special:spare" && w.full_client == 2 && w.title.starts_with("Vanta spare, ready")).map(|w| (w.clone(), since(w)));
         let mut calls: Vec<String> = idle.iter().filter(|w| w.view_name != "special:spare").map(|w| move_call(&w.address, "\"special:spare\"", false)).collect();
         // Full screen long before it is needed: what Chrome says about it is said to nobody.
         calls.extend(idle.iter().filter(|w| w.full_client != 2).map(|w| strip_call(&w.address)));
@@ -1191,7 +1205,7 @@ impl Bar {
         if self.detaching.is_some() {
             return;
         }
-        if let Some(a) = self.windows.iter().find(|w| w.view_name == "special:spare").map(|w| w.address.clone()) {
+        if let Some(a) = self.windows.iter().find(|w| w.view_name == "special:spare" && self.taken.as_ref() != Some(&w.address)).map(|w| w.address.clone()) {
             self.dispatch(vec![move_call(&a, EMPTY, true), strip_call(&a), focus_call(&a)]);
             self.clock.restart(T::Read, 4)
         }

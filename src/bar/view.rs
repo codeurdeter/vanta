@@ -102,6 +102,9 @@ impl Bar {
         logic::write_date(&self.format, &self.moment)
     }
     pub fn active_row(&self) -> String {
+        if self.draft.is_some() {
+            return DRAFT.into();
+        }
         self.items.iter().find(|i| i.active && i.low == 0.0).map_or(String::new(), |i| i.key.clone())
     }
     /// From 440 on, what a row unfolds takes fewer lines.
@@ -578,10 +581,12 @@ impl Bar {
         let loading = self.loading();
         let mut all: Vec<(&'static str, f64, bool, Click)> = Vec::new();
         if self.personal {
-            all.push(("terminal", 18.0, true, click(|b| b.terminal(&[]))))
+            all.push(("terminal", 18.0, true, click(|b| {
+                b.opens("Terminal");
+                b.terminal(&[])
+            })))
         }
         all.push(("plus", 20.0, true, click(|b| {
-            if !b.expanded { (b.expanded, b.fold_back) = (true, true) }
             b.new_page()
         })));
         all.push((if loading { "x" } else { "rotate-cw" }, 18.0, page, click(|b| b.reload())));
@@ -712,8 +717,10 @@ impl Bar {
         let g = &self.geo;
         let id = key(&i.key);
         let name = ("row", id);
-        let vacant = i.gap();
-        let here = vacant && self.blank && self.gap_at == i.key;
+        // A new tab is a row like the others, even if nothing is in it yet.
+        let draft = self.draft.as_deref().filter(|_| i.key == DRAFT);
+        let vacant = i.gap() && draft.is_none();
+        let here = i.gap() && self.blank && self.gap_at == i.key;
         let numbered = self.numbers && i.place < 9 || vacant;
         let merging = self.merge_key == i.key;
         let pictured = !self.expanded;
@@ -763,7 +770,9 @@ impl Bar {
         } else if pictured {
             let spot = rect(r.x + u.px(10.0), r.y, u.px(16.0), tall);
             let source = if i.tab() { if embedded(&i.icon) { i.icon.to_string() } else { String::new() } } else { super::apps::lookup(&self.apps, &i.app).map(|a| a.icon.clone()).filter(|n| !n.is_empty()).unwrap_or(i.app.clone()) };
-            if !u.icon(spot, &source, 16.0, if i.discarded { 102 } else { 255 }) {
+            if draft.is_some() {
+                u.c.sign(spot, "plus", 16.0, grey(WHITE))
+            } else if !u.icon(spot, &source, 16.0, if i.discarded { 102 } else { 255 }) {
                 u.c.sign(spot, "globe", 16.0, grey(0x55555e))
             }
         }
@@ -780,7 +789,7 @@ impl Bar {
                 u.glyph(spot, ("close", id), "x", 16.0, if over { IDLE } else { 0x55555e }, click(move |b| b.close(&own)))
             }
             // It points where the choices unfold: down in the list, up in the stack of the bar, which grows from the bottom.
-            if !vacant && !i.born && (asked || !i.locked) {
+            if !i.gap() && !i.born && (asked || !i.locked) {
                 let (w, k) = (u.px(30.0), i.key.clone());
                 right -= w;
                 u.glyph(rect(right, r.y, w, tall), ("more", id), if asked == (i.low > 0.0) { "chevron-down" } else { "chevron-up" }, 16.0, if asked { WHITE } else if over { IDLE } else { 0x55555e }, click(move |b| b.options = if b.options == k { String::new() } else { k.clone() }))
@@ -793,7 +802,7 @@ impl Bar {
                 let sign = if parts.is_some() { "minus" } else if i.muted || i.sound.as_ref().is_some_and(|s| s.muted) { "volume-x" } else { "volume-2" };
                 u.glyph(rect(right, r.y, w, tall), ("sound", id), sign, 16.0, idle, click(move |b| b.deck(&k)))
             }
-            let text = if merging { if vacant { "Put it here" } else if self.drag.as_ref().is_some_and(|d| i.view.is_some() && d.view == i.view) { "Exchange them" } else { "Show together" } } else if vacant { "Empty" } else { &i.title };
+            let text = if merging { if vacant { "Put it here" } else if self.drag.as_ref().is_some_and(|d| i.view.is_some() && d.view == i.view) { "Exchange them" } else { "Show together" } } else if vacant { "Empty" } else { draft.map_or(&*i.title, |d| if d.is_empty() { "New tab" } else { d }) };
             let ink = if i.shown || lit || over || merging || here { 0xededf0 } else if vacant { 0x44444c } else if i.discarded { QUIET } else { 0xb4b4bc };
             u.c.write(rect(r.x + left, r.y, right - r.x - left, tall), text, 14.0, grey(ink), Align::Left);
         }

@@ -1,6 +1,6 @@
 //! The rules of the bar (logic.rs, find.rs) on made-up screens: each line of rules.jsonl is a question and the answer that was
 //! checked. When a rule changes on purpose, change its lines. VANTA_REF: another file of the same kind.
-use super::{find, find::*, logic::*};
+use super::{find, find::*, guess, logic::*};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 fn n(v: &Value) -> f64 { v.as_f64().unwrap_or(0.0) }
@@ -15,6 +15,53 @@ fn same(a: &Value, b: &Value) -> bool {
     }
 }
 fn area(b: Area) -> Value { json!({"x": b.x, "y": b.y, "w": b.w, "h": b.h}) }
+struct Desk {
+    items: Vec<Item>,
+    apps: Vec<App>,
+    used: HashMap<String, i64>,
+    actions: Vec<Action>,
+    files: Vec<File>,
+    past: Past,
+    hints: Vec<Hint>,
+}
+fn desk() -> Desk {
+    let app = |id: &str, name: &str, generic: &str, other: &str, about: &str| {
+        let list = |t: &str| t.split(';').filter(|t| !t.is_empty()).map(guess::Name::new).collect::<Vec<_>>();
+        App { id: id.into(), name: name.into(), generic: generic.into(), names: list(other), about: list(&format!("{generic};{about}")), ..App::default() }
+    };
+    let apps = vec![
+        app("google-chrome", "Google Chrome", "Web Browser", "google-chrome-stable", "navigateur"), app("code", "Visual Studio Code", "Text Editor", "code", "vscode"), app("foot", "Terminal", "Terminal", "foot", "shell;prompt"), app("pcmanfm", "PCMan File Manager", "File Manager", "pcmanfm;Gestionnaire de fichiers PCMan", "folder;manager"),
+        app("steam", "Steam", "", "steam", ""), app("net.lutris.Lutris", "Lutris", "", "lutris", "gaming;wine"), app("gimp", "GNU Image Manipulation Program", "Image Editor", "gimp", "draw;paint;photo"), app("org.blender.Blender", "Blender", "3D modeler", "blender", "3d;cg;modeling"), app("org.godotengine.Godot", "Godot Engine", "Game Engine", "godot", ""),
+        app("org.kde.krita", "Krita", "Digital Painting", "krita", ""), app("org.kde.kdenlive", "Kdenlive", "Video Editor", "kdenlive", "montage"), app("org.inkscape.Inkscape", "Inkscape", "Vector Graphics Editor", "inkscape", "svg"), app("com.obsproject.Studio", "OBS Studio", "Streaming/Recording Software", "obs;Studio", ""), app("audacity", "Audacity", "Sound Editor", "audacity", "sound;audio"),
+        app("org.mozilla.firefox", "Firefox", "Web Browser", "firefox", "Internet;WWW"), app("org.gnome.DiskUtility", "Disks", "", "Disques;DiskUtility;gnome-disks", "disk;drive;usb;format"), app("pavucontrol", "Volume Control", "", "pavucontrol;Contrôle du volume", "audio;mixer;volume"), app("org.kde.kdeconnect.app", "KDE Connect", "Device Synchronization", "kdeconnect-app", ""), app("btop", "btop++", "System Monitor", "btop", "cpu;ram"), app("virt-manager", "Virtual Machine Manager", "", "Gestionnaire de machines virtuelles;virt-manager", "vmm"),
+    ];
+    let used = [("code", 5), ("google-chrome", 5), ("net.lutris.Lutris", 3), ("steam", 2)].map(|u| (u.0.to_string(), u.1)).into();
+    let site = |host: &str, title: &str, score: f64| (host.to_string(), format!("https://{host}/"), title.to_string(), score);
+    let page = |url: &str, title: &str, score: f64| (format!("https://{url}"), title.to_string(), score, find::plain(&format!("{title} {url}")));
+    let past = Past::new(vec![
+        site("youtube.com", "YouTube", 640.0), site("claude.ai", "Claude", 260.0), site("web.whatsapp.com", "(2) WhatsApp", 300.0), site("mail.google.com", "Inbox - exemple@gmail.com - Gmail", 290.0), site("github.com", "GitHub", 140.0), site("twitch.tv", "Twitch", 131.0), site("discord.com", "Discord", 108.0), site("news.ycombinator.com", "Hacker News", 91.0), site("docs.google.com", "Google Docs", 64.0),
+        site("docs.godotengine.org", "Godot Docs – 4.7 branch", 50.0), site("lemonde.fr", "Le Monde.fr - Actualités et Infos en France", 49.0), site("leboncoin.fr", "leboncoin, site de petites annonces", 42.0), site("translate.google.com", "Google Translate", 40.0), site("meteofrance.com", "Météo-France : prévisions gratuites", 32.0), site("store.steampowered.com", "Welcome to Steam", 9.0), site("godotengine.org", "Godot Engine - Free and open source", 14.0),
+    ], vec![
+        page("www.youtube.com/", "YouTube", 640.0), page("mail.google.com/mail/u/0/", "Inbox - exemple@gmail.com - Gmail", 290.0), page("www.google.com/maps", "Google Maps", 41.0), page("github.com/exemple/moteur", "exemple/moteur: a small engine", 14.0), page("www.youtube.com/watch?v=abc", "Chopin – Nocturnes - YouTube", 6.0), page("fr.wikipedia.org/wiki/Lisbonne", "Lisbonne — Wikipédia", 1.0),
+    ]);
+    let order = |id: &str, text: &str, words: &'static str| Action { id: id.into(), text: text.into(), words, power: id == "poweroff", ..Action::default() };
+    let actions = vec![order("wifi", "Wi-Fi", "network internet reseau connexion"), order("bluetooth", "Bluetooth", "headphones casque"), order("sound", "Sound", "volume mixer son"), order("screen", "Capture the screen", "screenshot ecran"), order("poweroff", "Shut down the computer", "power off eteindre arreter"), order("chrome-settings", "Chrome settings", "options reglages")];
+    let files = vec![File { name: "moteur-3d".into(), path: "/p/moteur-3d".into(), place: "/p".into(), project: true }, File { name: "Facture électricité.pdf".into(), path: "/d/f.pdf".into(), place: "/d".into(), project: false }];
+    let items = vec![Item { key: "t7".into(), id: 7, title: "Lo-fi beats - YouTube".into(), url: "https://www.youtube.com/watch?v=xyz".into(), ..Item::default() }];
+    Desk { items, apps, used, actions, files, past, hints: vec![Hint { text: "a late proposal".into(), url: String::new() }] }
+}
+#[test]
+fn what_comes_late_moves_nothing() {
+    let d = desk();
+    let list = |hints: &[Hint], files: &[File]| choices("chopin", &Around { items: &d.items, apps: &d.apps, used: &d.used, habits: &Default::default(), now: 0.0, actions: &d.actions, files, past: &d.past, hints, ask: true, talk: "" });
+    let first = list(&[], &[]);
+    let late = File { name: "chopin.pdf".into(), path: "/chopin.pdf".into(), ..File::default() };
+    let hint = |t: &str| Hint { text: t.into(), url: String::new() };
+    let then = settled(&first, list(&[], &[late.clone()]));
+    let last = settled(&then, list(&[hint("chopin nocturne"), hint("chopin")], &[late]));
+    assert!(last.len() == then.len() + 1 && then.len() == first.len() + 1);
+    assert_eq!((&last[..then.len()], &then[..first.len()]), (&then[..], &first[..]))
+}
 #[test]
 fn the_rules_hold() {
     let own = std::env::var("VANTA_REF").ok().map(|path| std::fs::read_to_string(path).unwrap());
@@ -97,16 +144,23 @@ fn compare(cases: &[&str]) -> HashMap<String, usize> {
             "height" => json!(height(n(&a["want"]), n(&a["least"]), match &*s(&a["kind"]) { "loose" => Firm::Loose, "firm" => Firm::Shape, _ => Firm::Hand }, n(&a["room"]), a["rows"].as_u64().unwrap() as usize, 40.0, two)),
             "choices" => {
                 let o = |s: &str| s.to_string();
-                let past = Past { sites: vec![(o("web.whatsapp.com"), o("https://web.whatsapp.com/"), o("WhatsApp"), 9.0), (o("youtube.com"), o("https://www.youtube.com/"), o("YouTube"), 50.0), (o("github.com"), o("https://github.com/"), o("GitHub"), 1.0), (o("news.ycombinator.com"), o("https://news.ycombinator.com/"), o(""), 5.0)], pages: vec![(o("https://github.com/a/b"), o("Été à la mer"), 3.0, o("ete a la mer https://github.com/a/b")), (o("https://www.youtube.com/watch?v=1"), o("Vidéo"), 1.0, o("video https://www.youtube.com/watch?v=1")), (o("https://x.y/"), o(""), 9.0, o("https://x.y/"))] };
+                let past = Past::new(vec![(o("web.whatsapp.com"), o("https://web.whatsapp.com/"), o("WhatsApp"), 9.0), (o("youtube.com"), o("https://www.youtube.com/"), o("YouTube"), 50.0), (o("github.com"), o("https://github.com/"), o("GitHub"), 1.0), (o("news.ycombinator.com"), o("https://news.ycombinator.com/"), o(""), 5.0)], vec![(o("https://github.com/a/b"), o("Été à la mer"), 3.0, o("ete a la mer https://github.com/a/b")), (o("https://www.youtube.com/watch?v=1"), o("Vidéo"), 1.0, o("video https://www.youtube.com/watch?v=1")), (o("https://x.y/"), o(""), 9.0, o("https://x.y/"))]);
                 let apps: Vec<App> = [("foot", "Terminal", "Terminal"), ("org.gimp.GIMP", "GNU Image Manipulation Program", "Image Editor"), ("steam", "Steam", ""), ("org.kde.kdenlive", "Kdenlive", "Video Editor"), ("tele", "Télé-objectif", "")].map(|a| App { id: o(a.0), name: o(a.1), generic: o(a.2), ..App::default() }).into();
                 let actions: Vec<Action> = [("wifi", "Wi-Fi", "network internet"), ("lock", "Lock the screen", "verrouiller session"), ("chrome-settings", "Chrome settings", "options"), ("poweroff", "Shut down the computer", "eteindre")].map(|a| Action { id: o(a.0), text: o(a.1), words: a.2, ..Action::default() }).into();
                 let files = [File { name: o("vanta"), path: o("/p/vanta"), place: o("/p"), project: true }, File { name: o("vidéo de vacances.mp4"), path: o("/v.mp4"), place: o("/"), project: false }];
                 let items = [Item { key: o("t1"), title: o("YouTube – Accueil"), url: o("https://www.youtube.com/"), ..Item::default() }, Item { key: o("w1"), kind: Kind::Window, title: o("Terminal"), ..Item::default() }];
                 let hints = [Hint { text: o("youtube music"), url: o("") }, Hint { text: o("x.y"), url: o("https://x.y/") }];
-                json!(choices(&s(&a["q"]), &Around { items: &items, apps: &apps, actions: &actions, files: &files, past: &past, hints: &hints, ask: true, talk: "hier" }).iter().map(|c| {
+                json!(choices(&s(&a["q"]), &Around { items: &items, apps: &apps, used: &HashMap::new(), habits: &Default::default(), now: 0.0, actions: &actions, files: &files, past: &past, hints: &hints, ask: true, talk: "hier" }).iter().map(|c| {
                     let (kind, url, search) = match &c.pick { Pick::New => ("new", "", false), Pick::Talk => ("talk", "", false), Pick::App(_) => ("app", "", false), Pick::File(_) => ("file", "", false), Pick::Sum => ("sum", "", false), Pick::Web { url, search, .. } => ("web", &**url, *search), Pick::Open(_) => ("open", "", false), Pick::Do(_) => ("action", "", false), Pick::Ask(_) => ("ask", "", false) };
                     json!([c.key, kind, c.text, if kind == "talk" { "Claude" } else { &c.value }, c.rest, url, search])
                 }).collect::<Vec<_>>())
+            }
+            // An ordinary computer: only the names of the first rows, as many as the answer has.
+            "go" => {
+                let d = desk();
+                let habits = guess::Habits(a["chosen"].as_array().into_iter().flatten().map(|h| (s(&h[0]), s(&h[1]), n(&h[2]), 0.0)).collect());
+                let rows = choices(&s(&a["q"]), &Around { items: &d.items, apps: &d.apps, used: &d.used, habits: &habits, now: 0.0, actions: &d.actions, files: &d.files, past: &d.past, hints: &d.hints, ask: true, talk: "" });
+                json!(rows.iter().take(want.as_array().unwrap().len()).map(|c| c.text.clone()).collect::<Vec<_>>())
             }
             "sum" => json!(sum(&s(&a["q"]))),
             "url" => json!([to_url(&s(&a["q"])), short_url(&s(&a["q"]))]),
@@ -119,7 +173,7 @@ fn compare(cases: &[&str]) -> HashMap<String, usize> {
         if !same(&got, want) {
             let c = bad.entry(f.clone()).or_default();
             *c += 1;
-            if *c <= 2 { println!("{f}: {}\n  before {}\n  now    {}", a.to_string().chars().take(if a["clients"].is_null() { 400 } else { 0 }).collect::<String>(), want.to_string().chars().take(700).collect::<String>(), got.to_string().chars().take(700).collect::<String>()) }
+            if *c <= if std::env::var("VANTA_ALL").is_ok() { 99 } else { 2 } { println!("{f}: {}\n  before {}\n  now    {}", a.to_string().chars().take(if a["clients"].is_null() { 400 } else { 0 }).collect::<String>(), want.to_string().chars().take(700).collect::<String>(), got.to_string().chars().take(700).collect::<String>()) }
         }
     }
     bad

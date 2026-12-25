@@ -2,7 +2,7 @@
 use super::bar::*;
 use super::find::{self, Action, App, Around, Choice, File, Hint, Past, Pick, Talk};
 use super::logic::{self, Corner, Tab, Win};
-use super::{jobs, pages::Clip};
+use super::{jobs, pages::Clip, place::strip_call};
 use serde_json::{json, Value};
 use std::rc::Rc;
 
@@ -228,30 +228,38 @@ impl Bar {
             self.clock.restart(T::OpeningEnd, 5000)
         }
     }
-    /// A new page, with the keyboard still in the field to type its address.
-    pub fn new_page(&mut self) {
+    /// A page in a new tab, named `said` in the list until it says its own title.
+    pub fn fresh_page(&mut self, url: &str, said: &str) {
+        let said = if said.is_empty() { "New tab" } else { said };
+        self.opens(said);
         self.page = "";
-        if !self.online {
-            self.end_edit();
-            return self.start_chrome("");
+        self.clicked_away = true;
+        self.end_edit();
+        self.clicked_away = false;
+        self.expect_new();
+        if !self.take_spare(url, said) {
+            self.create_tab(url)
         }
-        let known: Vec<i64> = self.tabs.iter().map(|t| t.id).collect();
-        self.asked = Some((known.clone(), String::new()));
-        self.clock.restart(T::AskedEnd, 4000);
-        let at = self.home_tab().and_then(|t| self.map.get(&t.window)).cloned().unwrap_or_default();
-        self.create_tab("");
-        if !valid(&at) {
-            self.type_next = true;
-            self.opening = Some(known);
-            self.clock.restart(T::OpeningEnd, 5000)
-        } else if self.focused().is_some_and(|f| f.address == at) {
-            self.type_address()
-        } else {
-            self.blank = false;
-            self.hypr.ask(&format!("eval hl.dispatch({})", focus_call(&at)), |b, _| b.type_address());
-            let ghost = logic::Item { kind: logic::Kind::Window, address: at, ..Default::default() };
-            self.expect(&ghost)
+    }
+    /// The empty window that waits out of sight is on the screen in the same picture, and its page leaves at once: nothing has to be
+    /// opened. Not in its first seconds, while Chrome still writes over it ("To exit full screen…").
+    fn take_spare(&mut self, url: &str, said: &str) -> bool {
+        if !self.online || self.detaching.is_some() || find::web(url).is_none() || !self.spare.as_ref().is_some_and(|s| now() - s.1 > 5000.0) {
+            return false;
         }
+        let mut w = self.spare.take().unwrap().0;
+        let a = w.address.clone();
+        self.dispatch(vec![move_call(&a, EMPTY, true), strip_call(&a), focus_call(&a)]);
+        self.send(json!({"op": "take", "url": url, "title": said}));
+        self.windows_text.clear();
+        self.windows.iter_mut().filter(|o| o.focus >= 0).for_each(|o| o.focus += 1);
+        (w.view, w.view_name, w.focus) = (own_view(&a), String::new(), 0);
+        self.windows.push(w);
+        self.taken = Some(a);
+        if !self.blank || self.gap_at.is_empty() { self.lay_draft(said) }
+        self.refresh();
+        self.clock.restart(T::Read, 4);
+        true
     }
     pub fn type_address(&mut self) {
         self.editing = true;
@@ -263,16 +271,6 @@ impl Bar {
     pub fn hold_keyboard(&mut self) {
         self.taking = true;
         self.clock.restart(T::Taken, 150)
-    }
-    /// The tab asked for by "+": an address typed faster than Chrome answers waits for it.
-    pub fn fill_asked(&mut self) {
-        let Some((known, url)) = self.asked.as_ref().filter(|a| !a.1.is_empty()) else { return };
-        let Some(id) = self.tabs.iter().find(|t| !known.contains(&t.id)).map(|t| t.id) else { return };
-        let url = url.clone();
-        self.asked = None;
-        self.clock.stop(T::AskedEnd);
-        self.send(json!({"op": "activate_tab", "id": id}));
-        self.send(json!({"op": "navigate_active", "id": id, "url": url}))
     }
     /// The bar hides the menu of Chrome: its own pages are commands here.
     fn chrome_page(&mut self, path: &str) {
@@ -287,33 +285,21 @@ impl Bar {
             self.open(&there);
             return true;
         }
-        self.page = "";
-        self.end_edit();
-        self.expect_new();
-        self.create_tab(url);
+        self.fresh_page(url, &find::short_url(url));
         true
     }
-    pub fn go_to(&mut self, url: &str) {
+    pub fn go_to(&mut self, url: &str, said: &str) {
         if url.trim_end_matches('/').eq_ignore_ascii_case("chrome://restart") {
             return self.restart_chrome();
         }
-        let fresh = self.new_tab;
+        // An empty new tab is used rather than opening a second one. The page that has the keyboard is always named: left alone, Chrome
+        // takes its last window with tabs, never a page shown in the bar.
+        if self.new_tab && !self.active_tab().is_some_and(|t| find::new_tab(&t.url)) {
+            return self.fresh_page(url, said);
+        }
         self.clicked_away = true;
         self.end_edit();
         self.clicked_away = false;
-        if fresh {
-            if let Some(a) = &mut self.asked {
-                a.1 = url.into();
-                self.clock.restart(T::AskedEnd, 4000);
-                return self.fill_asked();
-            }
-        }
-        // An empty new tab is used rather than opening a second one. The page that has the keyboard is always named: left alone, Chrome
-        // takes its last window with tabs, never a page shown in the bar.
-        if fresh && !self.active_tab().is_some_and(|t| find::new_tab(&t.url)) {
-            self.expect_new();
-            return self.create_tab(url);
-        }
         self.tell_here(json!({"op": "navigate_active", "url": url}))
     }
     /// The page the buttons of the bar speak about, also when it is the one at the bottom.
@@ -376,7 +362,6 @@ impl Bar {
         self.new_tab = fresh || url.is_none();
         self.listing = true;
         self.query.clear();
-        self.asked = None;
         self.editing = true;
         let text = if self.new_tab { String::new() } else { url.unwrap_or_default() };
         self.pages.focus_on("address", &text, true)
@@ -416,6 +401,10 @@ impl Bar {
     pub fn query_changed(&mut self) {
         self.choice = 0;
         self.pending_power.clear();
+        // Proposals that still go on with these letters stay where they are until the new ones come.
+        let q = find::plain(&self.query);
+        self.hints.retain(|h| find::plain(&h.text).starts_with(&q));
+        self.hints.truncate(3);
         if self.query.chars().count() < 2 {
             self.files.clear();
             self.hints.clear()
@@ -433,8 +422,13 @@ impl Bar {
             self.files.clear();
             self.hints.clear();
             self.choices.clear();
+            self.choices_of.clear();
             return;
         }
+        self.read_lists()
+    }
+    /// All that can be found by its name, read again each time the list opens.
+    pub fn read_lists(&mut self) {
         self.mail.job(super::apps::list, |b: &mut Bar, all| b.apps = Rc::new(all));
         // Projects are listed once when the list opens, files are looked up as the name is typed.
         self.mail.job(|| crate::system::files::run("projects", "", "").unwrap_or_default(), |b: &mut Bar, t| b.projects = files(&t));
@@ -452,8 +446,17 @@ impl Bar {
         find::by_use(&mut apps, &self.used, &self.usual);
         let files: Vec<File> = if self.query.is_empty() { Vec::new() } else { self.projects.iter().chain(self.files.iter().filter(|f| !self.projects.iter().any(|p| p.path == f.path))).cloned().collect() };
         let actions = self.actions();
+        let marked = self.choices.get(self.choice as usize).map(|c| c.key.clone());
         let talk = self.talk.as_ref().and_then(|t| t.turns.last()).map_or(String::new(), |t| t.0.clone());
-        self.choices = find::choices(&self.query, &Around { items: &self.all, apps: &apps, actions: &actions, files: &files, past: &self.past, hints: &self.hints, ask: self.personal, talk: &talk });
+        let next = find::choices(&self.query, &Around { items: &self.all, apps: &apps, used: &self.used, habits: &self.habits, now: now(), actions: &actions, files: &files, past: &self.past, hints: &self.hints, ask: self.personal, talk: &talk });
+        // For the same letters nothing moves any more: what was first stays first, and the marked row stays the marked one.
+        if self.choices_of == self.query && !self.query.is_empty() && !self.choices.is_empty() {
+            self.choices = find::settled(&self.choices, next);
+            if let Some(n) = marked.and_then(|k| self.choices.iter().position(|c| c.key == k)) { self.choice = n as i64 }
+        } else {
+            self.choices = next;
+            self.choices_of = self.query.clone()
+        }
         self.choice = self.choice.min(self.choices.len() as i64 - 1)
     }
     /// What is typed is sent to Google for its proposals, as Chrome does; not sums, addresses or file names.
@@ -464,7 +467,10 @@ impl Bar {
             return self.hints.clear();
         }
         let url = format!("{}{}", crate::env("VANTA_SUGGEST_URL").unwrap_or_else(|| PROPOSER.into()), find::encoded(&q));
-        self.mail.job(move || jobs::fetch(&url), move |b: &mut Bar, text| if b.choosing() && b.query == q { b.hints = text.map_or(Vec::<Hint>::new(), |t| find::hints(&t)) })
+        self.mail.job(move || jobs::fetch(&url), move |b: &mut Bar, text| if b.choosing() && b.query == q {
+            let fresh = text.map_or(Vec::<Hint>::new(), |t| find::hints(&t));
+            fresh.into_iter().for_each(|h| if b.hints.iter().all(|o| o.text != h.text) { b.hints.push(h) })
+        })
     }
     pub fn find_files(&mut self) {
         if self.files_busy {
@@ -487,12 +493,32 @@ impl Bar {
         if self.talking() {
             return self.ask_claude(text.trim());
         }
+        // Enter right behind the last letter: the choices on the screen are still those of the letters before.
+        if self.choosing() && self.choices_of != self.query {
+            self.choice = 0;
+            self.make_choices()
+        }
         match self.choices.get(self.choice as usize).filter(|_| self.choosing()).cloned() {
             Some(c) => self.choose(&c),
-            None => self.go_to(&find::to_url(&text)),
+            None if self.new_tab && text.trim().is_empty() => {}
+            None => self.go_to(&find::to_url(&text), text.trim()),
         }
     }
+    pub fn habits_file(&self) -> std::path::PathBuf {
+        self.memory.with_file_name("choices.json")
+    }
+    /// What is chosen for these letters comes higher the next time. A search is only kept when it was preferred to something else: the
+    /// others stay out of that file.
+    fn learn(&mut self, c: &Choice) {
+        let Some(what) = find::habit(c).filter(|_| !self.query.is_empty() && self.choosing()) else { return };
+        if what == super::guess::SEARCHED && self.choices.first().is_some_and(|f| f.key == c.key) && !self.habits.knows(&self.query) {
+            return;
+        }
+        self.habits.learn(&self.query, &what, now());
+        jobs::replace(&self.habits_file(), self.habits.write().as_bytes())
+    }
     pub fn choose(&mut self, c: &Choice) {
+        self.learn(c);
         match &c.pick {
             Pick::App(a) => self.launch(a),
             Pick::Ask(q) => self.ask_claude(q),
@@ -502,14 +528,20 @@ impl Bar {
                 self.open(i);
                 if let Some(id) = empty { self.send(json!({"op": "close_tab", "id": id})) }
             }
-            Pick::Web { url, .. } => self.go_to(url),
+            Pick::Web { url, main, .. } => {
+                let said = if *main { self.pages.text("address").trim().to_string() } else { c.text.clone() };
+                self.go_to(url, &said)
+            }
             // Turning off asks once more and stays in the list meanwhile.
             Pick::Do(a) if a.power && self.pending_power != a.id => self.pending_power = a.id.clone(),
             Pick::Do(a) => {
+                // (the pages of Chrome open in the new tab; any other command speaks about the page of before)
+                if a.id.starts_with("chrome-") { self.opens(&a.text) } else { self.drop_draft() }
                 self.end_edit();
                 if a.power { self.turn_off(&a.id) } else { self.act(a) }
             }
             Pick::File(f) => {
+                self.opens(&f.name);
                 self.end_edit();
                 self.run(&[&*self.me(), "files", "open", &f.path, if f.project { "project" } else { "file" }])
             }
@@ -550,6 +582,7 @@ impl Bar {
     }
     pub fn talk_on(&mut self) {
         let Some(id) = self.talk.as_ref().map(|t| t.id.clone()) else { return };
+        self.opens("Claude");
         self.end_edit();
         self.terminal(&[self.me(), "ask".into(), "resume".into(), id])
     }
@@ -559,6 +592,7 @@ impl Bar {
         if self.page == name {
             return self.leave_page();
         }
+        self.drop_draft();
         let fold = !self.expanded || self.fold_back;
         self.came_from = if self.page == "settings" { "settings" } else { "" };
         (self.expanded, self.page) = (true, name);
@@ -763,9 +797,13 @@ impl Bar {
         match name {
             // Some programs animate their title all the time: titles alone are read four times a second.
             "windowtitlev2" => return self.clock.start(T::Titles, 250),
-            "configreloaded" => self.give_room(),
+            "configreloaded" => {
+                self.spare_rule();
+                self.give_room()
+            }
             "activewindowv2" => {
-                if self.blank && !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_hexdigit()) {
+                let early = self.taken.as_ref().is_some_and(|a| a[2..] == *rest && !self.map.values().any(|m| m == a));
+                if self.blank && !early && !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_hexdigit()) {
                     self.blank = false;
                     self.active_message.clear()
                 }
@@ -876,8 +914,12 @@ impl Bar {
             T::InSight => if self.drag.is_none() { let key = if self.options.is_empty() { self.active_row() } else { self.options.clone() }; self.reveal(&key) },
             T::Propose => self.propose(),
             T::FileWait => self.find_files(),
-            T::AskedEnd => if let Some((_, url)) = self.asked.take().filter(|a| !a.1.is_empty()) { self.create_tab(&url) },
-            T::TypeLater => self.type_address(),
+            T::DraftEnd => {
+                // What was asked never came.
+                self.taken = None;
+                if self.editing { self.draft = self.draft.take().map(|_| String::new()) } else { self.drop_draft() }
+                self.read_windows()
+            }
             T::SpaceHold | T::LowHold | T::FillHold => self.refresh(),
             T::WalkEnd => self.tab_end(),
             T::OldPins => self.old_pin(),

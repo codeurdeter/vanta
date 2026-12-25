@@ -6,7 +6,7 @@ A sidebar that makes one workspace out of Google Chrome and the windows of a Lin
 
 | | |
 |---|---|
-| `src/bar/` | the bar: `logic.rs`, `find.rs` and `place.rs` (its decisions), `bar.rs` and `act.rs` (what it knows and does), `view.rs`, `pages.rs`, `power.rs` and `ui.rs` (what is shown), `run.rs` (its loop) |
+| `src/bar/` | the bar: `logic.rs`, `find.rs`, `guess.rs` and `place.rs` (its decisions), `bar.rs` and `act.rs` (what it knows and does), `view.rs`, `pages.rs`, `power.rs` and `ui.rs` (what is shown), `run.rs` (its loop) |
 | `src/screen/` | its surfaces on the screen: pictures, letters, icons, keyboard and pointer |
 | `src/chrome/` | the link with the extension, the settings, the history, the packing of the extension |
 | `src/system/` | the computer, one file for each thing: light, tray icons, files, clipboard, Wi-Fi, phone, battery, questions to Claude |
@@ -31,6 +31,8 @@ hl.window_rule({name="vanta-chrome-content", match={class="^(google-chrome|googl
 
 - The link between the bar and Chrome only exists on this computer (127.0.0.1) and only answers to the identity of the extension.
 - "Go to…" reads the Chrome history on the disk and sends it nowhere. It also shows Google proposals: what is typed there is sent to Google, as in Chrome's own address bar. "Ask Claude" needs an installed Claude Code and sends the question to Anthropic.
+- What is chosen in "Go to…" is remembered with the letters typed for it (`~/.local/state/vanta/choices.json`, readable by you only), so that it comes first the next time. Searches are not, unless one was preferred to the first row. Delete the file to forget.
+- The extension has the right to change the Chrome history for one thing: taking out its own empty page, the one that waits out of sight for the next search.
 - The clipboard history stays in the private memory of the session and is gone at logout. What a password manager copies is never kept.
 - In web pages that make sound, the extension runs a small function that reads and changes their volume, plays, pauses and moves, and reads nothing else.
 - Notifications are drawn by the bar: stop any other notification program. The phone panel uses KDE Connect when it is installed.

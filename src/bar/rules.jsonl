@@ -284,13 +284,54 @@
 {"f":"choices","a":{"q":"terminal"},"r":[["afoot","app","Terminal","","","",false],["web","web","Search “terminal”","","","https://www.google.com/search?q=terminal",true],["ask","ask","Ask Claude","","","",false],["w1","open","Terminal","","","",false],["syoutube music","web","youtube music","","","https://www.google.com/search?q=youtube%20music",true],["sx.y","web","x.y","","","https://x.y/",false]]}
 {"f":"choices","a":{"q":"chrome settings"},"r":[["cchrome-settings","action","Chrome settings","","","",false],["web","web","Search “chrome settings”","","","https://www.google.com/search?q=chrome%20settings",true],["ask","ask","Ask Claude","","","",false],["syoutube music","web","youtube music","","","https://www.google.com/search?q=youtube%20music",true],["sx.y","web","x.y","","","https://x.y/",false]]}
 {"f":"choices","a":{"q":"what"},"r":[["hhttps://web.whatsapp.com/","web","WhatsApp","web.whatsapp.com","","https://web.whatsapp.com/",false],["web","web","Search “what”","","","https://www.google.com/search?q=what",true],["ask","ask","Ask Claude","","","",false],["syoutube music","web","youtube music","","","https://www.google.com/search?q=youtube%20music",true],["sx.y","web","x.y","","","https://x.y/",false]]}
-{"f":"choices","a":{"q":"ete"},"r":[["web","web","Search “ete”","","","https://www.google.com/search?q=ete",true],["ask","ask","Ask Claude","","","",false],["cpoweroff","action","Shut down the computer","","","",false],["syoutube music","web","youtube music","","","https://www.google.com/search?q=youtube%20music",true],["sx.y","web","x.y","","","https://x.y/",false],["hhttps://github.com/a/b","web","Été à la mer","github.com","","https://github.com/a/b",false]]}
-{"f":"choices","a":{"q":"été"},"r":[["web","web","Search “été”","","","https://www.google.com/search?q=%C3%A9t%C3%A9",true],["ask","ask","Ask Claude","","","",false],["cpoweroff","action","Shut down the computer","","","",false],["syoutube music","web","youtube music","","","https://www.google.com/search?q=youtube%20music",true],["sx.y","web","x.y","","","https://x.y/",false],["hhttps://github.com/a/b","web","Été à la mer","github.com","","https://github.com/a/b",false]]}
-{"f":"choices","a":{"q":"vid"},"r":[["web","web","Search “vid”","","","https://www.google.com/search?q=vid",true],["ask","ask","Ask Claude","","","",false],["syoutube music","web","youtube music","","","https://www.google.com/search?q=youtube%20music",true],["sx.y","web","x.y","","","https://x.y/",false],["hhttps://www.youtube.com/watch?v=1","web","Vidéo","youtube.com","","https://www.youtube.com/watch?v=1",false],["aorg.kde.kdenlive","app","Kdenlive","","","",false],["f/v.mp4","file","vidéo de vacances.mp4","","","",false]]}
-{"f":"choices","a":{"q":".com"},"r":[["web","web","Search “.com”","","","https://www.google.com/search?q=.com",true],["ask","ask","Ask Claude","","","",false],["t1","open","YouTube – Accueil","","","",false],["syoutube music","web","youtube music","","","https://www.google.com/search?q=youtube%20music",true],["sx.y","web","x.y","","","https://x.y/",false],["hhttps://github.com/a/b","web","Été à la mer","github.com","","https://github.com/a/b",false],["hhttps://www.youtube.com/watch?v=1","web","Vidéo","youtube.com","","https://www.youtube.com/watch?v=1",false]]}
-{"f":"choices","a":{"q":"you"},"r":[["t1","open","YouTube – Accueil","","","",false],["hhttps://www.youtube.com/","web","YouTube","youtube.com","tube.com","https://www.youtube.com/",false],["web","web","Search “you”","","","https://www.google.com/search?q=you",true],["ask","ask","Ask Claude","","","",false],["syoutube music","web","youtube music","","","https://www.google.com/search?q=youtube%20music",true],["sx.y","web","x.y","","","https://x.y/",false],["hhttps://www.youtube.com/watch?v=1","web","Vidéo","youtube.com","","https://www.youtube.com/watch?v=1",false]]}
-{"f":"choices","a":{"q":"yout"},"r":[["t1","open","YouTube – Accueil","","","",false],["hhttps://www.youtube.com/","web","YouTube","youtube.com","ube.com","https://www.youtube.com/",false],["web","web","Search “yout”","","","https://www.google.com/search?q=yout",true],["ask","ask","Ask Claude","","","",false],["syoutube music","web","youtube music","","","https://www.google.com/search?q=youtube%20music",true],["sx.y","web","x.y","","","https://x.y/",false],["hhttps://www.youtube.com/watch?v=1","web","Vidéo","youtube.com","","https://www.youtube.com/watch?v=1",false]]}
-{"f":"choices","a":{"q":"a"},"r":[["web","web","Search “a”","","","https://www.google.com/search?q=a",true],["t1","open","YouTube – Accueil","","","",false],["w1","open","Terminal","","","",false],["syoutube music","web","youtube music","","","https://www.google.com/search?q=youtube%20music",true],["sx.y","web","x.y","","","https://x.y/",false],["afoot","app","Terminal","","","",false],["aorg.gimp.GIMP","app","GNU Image Manipulation Program","","","",false],["asteam","app","Steam","","","",false],["f/p/vanta","file","vanta","","","",false],["f/v.mp4","file","vidéo de vacances.mp4","","","",false]]}
+{"f":"choices","a":{"q":"ete"},"r":[["web","web","Search “ete”","","","https://www.google.com/search?q=ete",true],["ask","ask","Ask Claude","","","",false],["cpoweroff","action","Shut down the computer","","","",false],["hhttps://github.com/a/b","web","Été à la mer","github.com","","https://github.com/a/b",false],["syoutube music","web","youtube music","","","https://www.google.com/search?q=youtube%20music",true],["sx.y","web","x.y","","","https://x.y/",false]]}
+{"f":"choices","a":{"q":"été"},"r":[["web","web","Search “été”","","","https://www.google.com/search?q=%C3%A9t%C3%A9",true],["ask","ask","Ask Claude","","","",false],["cpoweroff","action","Shut down the computer","","","",false],["hhttps://github.com/a/b","web","Été à la mer","github.com","","https://github.com/a/b",false],["syoutube music","web","youtube music","","","https://www.google.com/search?q=youtube%20music",true],["sx.y","web","x.y","","","https://x.y/",false]]}
+{"f":"choices","a":{"q":"vid"},"r":[["web","web","Search “vid”","","","https://www.google.com/search?q=vid",true],["ask","ask","Ask Claude","","","",false],["aorg.kde.kdenlive","app","Kdenlive","","","",false],["hhttps://www.youtube.com/watch?v=1","web","Vidéo","youtube.com","","https://www.youtube.com/watch?v=1",false],["syoutube music","web","youtube music","","","https://www.google.com/search?q=youtube%20music",true],["sx.y","web","x.y","","","https://x.y/",false],["f/v.mp4","file","vidéo de vacances.mp4","","","",false]]}
+{"f":"choices","a":{"q":".com"},"r":[["web","web","Search “.com”","","","https://www.google.com/search?q=.com",true],["ask","ask","Ask Claude","","","",false],["t1","open","YouTube – Accueil","","","",false],["hhttps://github.com/a/b","web","Été à la mer","github.com","","https://github.com/a/b",false],["hhttps://www.youtube.com/watch?v=1","web","Vidéo","youtube.com","","https://www.youtube.com/watch?v=1",false],["syoutube music","web","youtube music","","","https://www.google.com/search?q=youtube%20music",true],["sx.y","web","x.y","","","https://x.y/",false]]}
+{"f":"choices","a":{"q":"you"},"r":[["t1","open","YouTube – Accueil","","","",false],["web","web","Search “you”","","","https://www.google.com/search?q=you",true],["ask","ask","Ask Claude","","","",false],["hhttps://www.youtube.com/","web","YouTube","youtube.com","tube.com","https://www.youtube.com/",false],["hhttps://www.youtube.com/watch?v=1","web","Vidéo","youtube.com","","https://www.youtube.com/watch?v=1",false],["syoutube music","web","youtube music","","","https://www.google.com/search?q=youtube%20music",true],["sx.y","web","x.y","","","https://x.y/",false]]}
+{"f":"choices","a":{"q":"yout"},"r":[["t1","open","YouTube – Accueil","","","",false],["web","web","Search “yout”","","","https://www.google.com/search?q=yout",true],["ask","ask","Ask Claude","","","",false],["hhttps://www.youtube.com/","web","YouTube","youtube.com","ube.com","https://www.youtube.com/",false],["hhttps://www.youtube.com/watch?v=1","web","Vidéo","youtube.com","","https://www.youtube.com/watch?v=1",false],["syoutube music","web","youtube music","","","https://www.google.com/search?q=youtube%20music",true],["sx.y","web","x.y","","","https://x.y/",false]]}
+{"f":"choices","a":{"q":"a"},"r":[["web","web","Search “a”","","","https://www.google.com/search?q=a",true],["t1","open","YouTube – Accueil","","","",false],["w1","open","Terminal","","","",false],["afoot","app","Terminal","","","",false],["aorg.gimp.GIMP","app","GNU Image Manipulation Program","","","",false],["asteam","app","Steam","","","",false],["syoutube music","web","youtube music","","","https://www.google.com/search?q=youtube%20music",true],["sx.y","web","x.y","","","https://x.y/",false],["f/p/vanta","file","vanta","","","",false],["f/v.mp4","file","vidéo de vacances.mp4","","","",false]]}
+{"f":"go","a":{"q":"stea"},"r":["Steam","Search “stea”"]}
+{"f":"go","a":{"q":"steam"},"r":["Steam","Search “steam”"]}
+{"f":"go","a":{"q":"steqm"},"r":["Steam","Search “steqm”"]}
+{"f":"go","a":{"q":"code"},"r":["Visual Studio Code","Search “code”"]}
+{"f":"go","a":{"q":"vsc"},"r":["Visual Studio Code"]}
+{"f":"go","a":{"q":"vs code"},"r":["Visual Studio Code"]}
+{"f":"go","a":{"q":"lut"},"r":["Lutris"]}
+{"f":"go","a":{"q":"gimp"},"r":["GNU Image Manipulation Program"]}
+{"f":"go","a":{"q":"chrome"},"r":["Google Chrome"]}
+{"f":"go","a":{"q":"chorme"},"r":["Google Chrome"]}
+{"f":"go","a":{"q":"blendre"},"r":["Blender"]}
+{"f":"go","a":{"q":"obs"},"r":["OBS Studio"]}
+{"f":"go","a":{"q":"disques"},"r":["Disks"]}
+{"f":"go","a":{"q":"fichiers"},"r":["PCMan File Manager"]}
+{"f":"go","a":{"q":"volume"},"r":["Volume Control"]}
+{"f":"go","a":{"q":"wifi"},"r":["Wi-Fi","Search “wifi”"]}
+{"f":"go","a":{"q":"term"},"r":["Terminal"]}
+{"f":"go","a":{"q":"you"},"r":["Lo-fi beats - YouTube","Search “you”"]}
+{"f":"go","a":{"q":"whats"},"r":["(2) WhatsApp"]}
+{"f":"go","a":{"q":"gmail"},"r":["Inbox - exemple@gmail.com - Gmail"]}
+{"f":"go","a":{"q":"gihub"},"r":["GitHub"]}
+{"f":"go","a":{"q":"disc"},"r":["Discord","Search “disc”"]}
+{"f":"go","a":{"q":"hacker news"},"r":["Hacker News"]}
+{"f":"go","a":{"q":"google docs"},"r":["Google Docs"]}
+{"f":"go","a":{"q":"maps"},"r":["Google Maps"]}
+{"f":"go","a":{"q":"cl"},"r":["Claude"]}
+{"f":"go","a":{"q":"lemonde"},"r":["Le Monde.fr - Actualités et Infos en France"]}
+{"f":"go","a":{"q":"moteur"},"r":["moteur-3d","Search “moteur”","Ask Claude","exemple/moteur: a small engine"]}
+{"f":"go","a":{"q":"meteo lisbonne"},"r":["Search “meteo lisbonne”","Ask Claude"]}
+{"f":"go","a":{"q":"steam deck prix"},"r":["Search “steam deck prix”","Ask Claude"]}
+{"f":"go","a":{"q":"blender tutorial"},"r":["Search “blender tutorial”"]}
+{"f":"go","a":{"q":"stream"},"r":["Search “stream”","Ask Claude","Steam"]}
+{"f":"go","a":{"q":"chopin"},"r":["Search “chopin”"]}
+{"f":"go","a":{"q":"comment faire une tarte"},"r":["Search “comment faire une tarte”"]}
+{"f":"go","a":{"q":"eteindre"},"r":["Search “eteindre”","Ask Claude","Shut down the computer"]}
+{"f":"go","a":{"q":"st","chosen":[]},"r":["Steam"]}
+{"f":"go","a":{"q":"st","chosen":[["st","anet.lutris.Lutris",1]]},"r":["Steam"]}
+{"f":"go","a":{"q":"lu","chosen":[["lu","web",1]]},"r":["Search “lu”","Lutris"]}
+{"f":"go","a":{"q":"dis","chosen":[["dis","aorg.gnome.DiskUtility",1]]},"r":["Disks","Search “dis”","Ask Claude","Discord"]}
+{"f":"go","a":{"q":"dis","chosen":[["disc","aorg.gnome.DiskUtility",3]]},"r":["Disks"]}
+{"f":"go","a":{"q":"reseau","chosen":[["reseau","cwifi",1]]},"r":["Wi-Fi","Search “reseau”"]}
 {"f":"sum","a":{"q":""},"r":null}
 {"f":"sum","a":{"q":"a"},"r":null}
 {"f":"sum","a":{"q":"?"},"r":null}

@@ -40,6 +40,7 @@ pub fn run(bridge: Arc<Bridge>) -> Result<String, String> {
     let mut b = Bar::new(wl, mail, system, personal);
     b.bridge = Some(bridge.clone());
     b.recall_session();
+    b.habits = std::fs::read_to_string(b.habits_file()).map(|t| super::guess::Habits::read(&t)).unwrap_or_default();
     b.apps = Rc::new(super::apps::list());
     system.watch();
     if crate::system::tray::x11_runs() {
@@ -53,6 +54,9 @@ pub fn run(bridge: Arc<Bridge>) -> Result<String, String> {
     b.clock.restart(T::Heart, 0);
     b.clock.restart(T::Tick, 0);
     b.clock.restart(T::Warm(0), 1500);
+    // Known before the first letter: Enter can come right after it.
+    b.read_lists();
+    b.spare_rule();
     b.calm();
     if super::core::come_first() {
         b.nice = None
@@ -151,16 +155,16 @@ impl Bar {
             online: false, settings_loaded: false, workspaces: Vec::new(), used: HashMap::new(),
             expanded: true, width: 240.0, sizing: false, filled: false, filled_back: String::new(), cleared: false, edge_wanted: 240.0, width_before: 240.0,
             room_given: 0.0, room_refused: false, room_asked: 0.0, room_late: false, numbers: false, held_since: 0.0, scroll: 0.0, glue_scroll: 0.0,
-            gap_at: String::new(), gap_count: 0, spaces: Vec::new(), space: String::new(), home_of: HashMap::new(), recent: Vec::new(), last_active: String::new(), blank: false, seen: Vec::new(), walk: None,
+            gap_at: String::new(), gap_count: 0, spaces: Vec::new(), space: String::new(), home_of: HashMap::new(), recent: Vec::new(), last_active: String::new(), blank: false, walk: None,
             stepped: String::new(), locked: Default::default(), old_pins: Vec::new(), brought: HashMap::new(), closed: Vec::new(),
             waiting: Vec::new(), placed: HashMap::new(), known: Default::default(), starting: false, start_wait: 0, closing: false, soon: false, pairs: Vec::new(), refloat: Vec::new(), relow: Vec::new(), wanted: String::new(), pending: String::new(),
             detaching: None, turned: Default::default(), settling: 0.0, fit_late: false, grid_tried: String::new(), last_float: String::new(), over_bar: HashMap::new(), welcomed: Default::default(), pushed: HashMap::new(), grab: None, grab_asked: false,
             lows: HashMap::new(), low_key: String::new(), low_spot: 0, low_pulled: false, low_tabs: Default::default(), low_placed: HashMap::new(), low_back: HashMap::new(), low_floor: HashMap::new(), low_asked: HashMap::new(), low_read: HashMap::new(), low_reading: false, low_watch: 0,
             asked_shape: HashMap::new(), stack_held: None, held: Vec::new(), held_lines: Vec::new(), held_bar: None, held_edges: HashMap::new(), cross_held: None, lit_lines: Vec::new(), settled_left: 0,
             drag: None, drag_at: (0.0, 0.0), drag_out: None, drop_index: 0, drop_mark: None, drop_out: false, over_key: String::new(), merge_key: String::new(), over_space: String::new(), over_low: false, low_index: 0, low_mark: None,
-            page: "", came_from: "", paged: false, editing: false, new_tab: false, listing: false, naming: None, query: String::new(), choice: 0, choices: Vec::new(), apps: Rc::default(),
+            page: "", came_from: "", paged: false, editing: false, new_tab: false, listing: false, naming: None, query: String::new(), choice: 0, choices: Vec::new(), choices_of: String::new(), habits: Default::default(), apps: Rc::default(),
             usual: env("VANTA_APPS_JSON").and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default(),
-            past: Default::default(), hints: Vec::new(), projects: Vec::new(), files: Vec::new(), files_busy: false, talk: None, talk_shown: false, asking: false, fold_back: false, clicked_away: false, type_next: false, opening: None, asked: None, taking: false,
+            past: Default::default(), hints: Vec::new(), projects: Vec::new(), files: Vec::new(), files_busy: false, talk: None, talk_shown: false, asking: false, fold_back: false, clicked_away: false, opening: None, draft: None, spare: None, taken: None, taking: false,
             options: String::new(), menu: None, pending_power: String::new(),
             players: Vec::new(), streams: Vec::new(), heard: HashMap::new(), heard_rest: Vec::new(), decks: Default::default(), asked_sound: HashMap::new(), sound_next: None, unseen: None, left: Vec::new(), flashed: "",
             kelvin: 6500, light: None, key_light: None, status: (false, false, None, false), terminal_ready: false, recording: None, screens: Vec::new(), clips: Vec::new(), format: "HH:mm  ddd d MMM".into(),
@@ -270,6 +274,10 @@ impl Bar {
     }
     pub fn calm(&mut self) {
         let from = Instant::now();
+        // However its field was left, a new tab in which nothing was chosen goes away.
+        if self.draft.as_deref() == Some("") && !self.editing && self.over.held.is_none() {
+            self.drop_draft()
+        }
         for turn in 0.. {
             for (_, f) in std::mem::take(&mut self.later) {
                 f(self)
@@ -298,7 +306,8 @@ impl Bar {
         if was.tabs != now.tabs && self.starting && self.online && now.tabs > 0 {
             self.clock.restart(T::Calm, 5000)
         }
-        if was.focused != now.focused && !self.page.is_empty() && !now.focused.is_empty() {
+        // (a panel opened from a new tab brings back the page of before, and stays)
+        if was.focused != now.focused && was.page == now.page && !self.page.is_empty() && !now.focused.is_empty() {
             self.drop_page()
         }
         if was.page != now.page {
