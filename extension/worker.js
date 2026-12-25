@@ -7,8 +7,10 @@ async function browserWindows() {
   else if(!wins.some(w=>w.id===lastWindowId)) lastWindowId=wins[0]?.id;
   return wins;
 }
-// A window that is always open, empty and out of sight: a page that goes alone finds it ready. Nothing has to be opened, and
-// what Chrome writes over every new full screen window ("To exit full screen...") has come and gone long before.
+// Windows that are always open, empty and out of sight: a page that goes alone finds one ready. Nothing has to be opened, and
+// what Chrome writes over every new full screen window ("To exit full screen...") has come and gone long before. Several, for
+// searches made one right after the other: each new one has to wait until Chrome has said it.
+const SPARES=3;
 const blank=()=>chrome.runtime?.getURL?.('spare.html');
 // A page that was just given to it: what was asked, until Chrome says it too.
 const taken=new Map();
@@ -19,13 +21,13 @@ function keepSpare() {
   if(!keepFull || keeping) return keeping;
   return keeping=(async()=>{
     try {
-      const [one,...more]=await spares();
-      if(!one) {
+      const have=await spares();
+      for(let more=have.length;more<SPARES;more++) {
         // It is known by its title, which a new window only has a moment after it is shown. So the page is loaded first, unseen behind
         // the one of another window, and leaves it with its title.
         // (one that stayed there, when the extension was stopped in the middle, is used first)
         const [home]=await browserWindows();
-        const left=(await chrome.windows.getAll({windowTypes:['normal'],populate:true})).filter(w=>!w.incognito).flatMap(w=>w.tabs||[]).find(isBlank);
+        const left=(await chrome.windows.getAll({windowTypes:['normal'],populate:true})).filter(w=>!w.incognito && w.tabs?.length>1).flatMap(w=>w.tabs).find(isBlank);
         let id=left?.id ?? (home?(await chrome.tabs.create({windowId:home.id,url:blank(),active:false})).id:null);
         for(let n=0;id!==null && n<60 && !(await chrome.tabs.get(id)).title?.includes('ready');n++) await new Promise(r=>setTimeout(r,25));
         const w=await chrome.windows.create({...(id===null?{url:blank()}:{tabId:id}),type:'normal',focused:false});
@@ -33,7 +35,7 @@ function keepSpare() {
         id??=w?.tabs?.[0]?.id;
         if(id) await chrome.tabs.update(id,{autoDiscardable:false});
       }
-      for(const w of more) await chrome.windows.remove(w.id);
+      for(const w of have.slice(SPARES)) await chrome.windows.remove(w.id);
     } catch {} finally {keeping=null;}
   })();
 }
@@ -48,10 +50,11 @@ async function openWindow(page) {
   // The empty page leaves for a window of its own: the next one is ready.
   await chrome.windows.create({tabId:left,type:'normal',focused:false});
 }
-// A search or an address typed in the sidebar: the empty page becomes that page. The sidebar has already put its window on the screen.
-async function take({url,title}) {
+// A search or an address typed in the sidebar: the empty page becomes that page. The sidebar has already put its window on the
+// screen, and says which one it is.
+async function take({url,title,id:own}) {
   if(!(await spares()).length) await keeping;
-  const [spare]=await spares();
+  const all=await spares(), spare=all.find(w=>w.tabs[0].id===own)||all[0];
   if(!spare) return openWindow({url});
   const id=spare.tabs[0].id;
   taken.set(id,{url,title}); lastWindowId=spare.id;

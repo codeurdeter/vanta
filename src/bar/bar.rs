@@ -12,10 +12,10 @@ use std::sync::Arc;
 /// Moments the bar waits for.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum T {
-    InSight, Propose, FileWait, DraftEnd, SpaceHold, WalkEnd, OldPins, ClosedEnd, UndoEnd, Remember, StartEnd, Reopen, Calm, Pairing,
+    InSight, Propose, FileWait, DraftEnd, SpaceHold, WalkEnd, WalkShow, OldPins, ClosedEnd, UndoEnd, Remember, StartEnd, Reopen, Calm, Pairing,
     OpeningEnd, FlashEnd, Reloading, DetachEnd, GridAgain, FloatHold, PushAgain, PushSoon, Strays, Grab, LowSoon, LowWatch, LowRead,
     LowHold, Hold, EdgeScroll, SoundNext, Tuck, Left, Stepping, NumbersEnd, FillHold, RoomSoon, EdgeRate, ClosingEnd, ChromeStart, LastMinute, Titles,
-    Read, Heart, Status, Settled, ResizeRate, Taken, Levels, OptionsEnd, SashRest, Tick, DeckTick, NoteLife(u32), ZoomRest, Filling, PanelTick, Ages, DateRest, Warm(u8), Follow,
+    Read, Heart, Airing, Aired, Status, Settled, ResizeRate, Taken, Levels, OptionsEnd, SashRest, Tick, DeckTick, NoteLife(u32), ZoomRest, Filling, PanelTick, Ages, DateRest, Warm(u8), Follow,
 }
 pub type Done = Box<dyn FnOnce(&mut Bar, String)>;
 pub type Then = Box<dyn FnOnce(&mut Bar)>;
@@ -48,7 +48,7 @@ pub struct Detaching {
 pub struct Walk {
     pub keys: Vec<String>,
     pub at: usize,
-    pub recent: Vec<String>,
+    pub shown: bool,
 }
 #[derive(Clone, Debug)]
 pub struct Grab {
@@ -137,6 +137,8 @@ pub struct Bar {
     pub recent: Vec<String>,
     pub last_active: String,
     pub blank: bool,
+    /// Every row in the order they were last on the screen, the floating ones too; recent: without those.
+    pub seen: Vec<String>,
     pub walk: Option<Walk>,
     pub stepped: String,
     pub locked: HashSet<String>,
@@ -232,9 +234,15 @@ pub struct Bar {
     /// The new tab of "+": a row and bare ground, nothing of Chrome yet. Empty while its field waits for something, then the name of
     /// what is going to take its place.
     pub draft: Option<String>,
-    /// The empty window of Chrome that waits out of sight, since when it does; the one that was just given a page.
-    pub spare: Option<(Win, f64)>,
+    /// The empty windows of Chrome that wait out of sight and the page in each; the one that was just given a page.
+    pub spares: Vec<(Win, i64)>,
     pub taken: Option<String>,
+    /// Those that Chrome is writing over right now, and those where it is done (air() in place.rs).
+    pub airing: Vec<String>,
+    pub said: Vec<String>,
+    pub aired: HashSet<String>,
+    /// When each window of Chrome was last given a key that means nothing (hush() in place.rs).
+    pub hushed: HashMap<String, f64>,
     pub taking: bool,
     pub options: String,
     pub menu: Option<super::view::Menu>,
@@ -759,6 +767,11 @@ impl Bar {
         }
         let gone = !self.last_active.is_empty() && !self.all.iter().any(|i| i.key == self.last_active);
         self.last_active = now.key.clone();
+        if !low {
+            let homes = &self.home_of;
+            self.seen.retain(|k| *k != now.key && homes.contains_key(k));
+            self.seen.insert(0, now.key.clone())
+        }
         if now.hover {
             self.last_float = now.key;
             return;
@@ -779,41 +792,38 @@ impl Bar {
             self.space = self.home_of[&now.key].clone()
         }
     }
-    /// Alt+Tab: down the list as it is in the bar, from the page on the screen, then from the top again; the floating rows too. While
-    /// the key is held the list is taken as it was, and only the page where it is let go counts as seen.
+    /// Alt+Tab, as everywhere: a panel with the icon and the title of each row, the floating ones too, in the order they were last seen;
+    /// those not seen yet follow. Each Tab goes one further while the key is held, Shift one back, and the one where it is let go
+    /// opens. A short press is the page before, without the panel.
     pub fn tab_step(&mut self, by: i64) {
-        if self.walk.is_none() {
-            let rows: Vec<String> = self.items.iter().filter(|i| !i.gap() && i.low == 0.0).map(|i| i.key.clone()).collect();
-            let now = self.current().filter(|i| i.low == 0.0).map_or(String::new(), |i| i.key);
-            // (from an empty place: before the first one, and after the last one)
-            let (keys, at) = match rows.iter().position(|k| *k == now) {
-                Some(at) => (rows, at),
-                None => ([String::new()].into_iter().chain(rows).collect(), 0),
-            };
-            self.walk = Some(Walk { keys, at, recent: self.recent.clone() })
-        }
-        let w = self.walk.as_mut().unwrap();
-        let n = w.keys.len() as i64;
-        // One that was closed meanwhile, or the bar itself, is passed.
-        let mut found = None;
-        for _ in 0..n {
-            w.at = (w.at as i64 + by).rem_euclid(n) as usize;
-            found = self.items.iter().find(|i| i.key == w.keys[w.at]).cloned();
-            if found.is_some() {
-                break;
+        match &mut self.walk {
+            Some(w) => w.shown = true,
+            None => {
+                let rows: Vec<String> = self.items.iter().filter(|i| !i.gap() && i.low == 0.0).map(|i| i.key.clone()).collect();
+                // (the one that was just chosen may not be on the screen yet)
+                let now = if self.stepped.is_empty() { self.current().filter(|i| i.low == 0.0).map_or(String::new(), |i| i.key) } else { self.stepped.clone() };
+                self.walk = Some(Walk { keys: logic::last_seen(&now, &self.seen, &rows), at: 0, shown: false });
+                self.clock.restart(T::WalkShow, 120)
             }
         }
-        let Some(item) = found else { return self.tab_end() };
-        self.clock.restart(T::WalkEnd, 6000);
-        self.open(&item)
+        // One that was closed meanwhile is passed.
+        let w = self.walk.as_mut().unwrap();
+        let n = w.keys.len() as i64;
+        for _ in 0..n {
+            w.at = (w.at as i64 + by).rem_euclid(n) as usize;
+            if self.items.iter().any(|i| i.key == w.keys[w.at]) { break }
+        }
+        // (if the key was let go and nobody said so)
+        self.clock.restart(T::WalkEnd, 20000)
     }
     pub fn tab_end(&mut self) {
-        self.clock.stop(T::WalkEnd);
+        [T::WalkEnd, T::WalkShow].into_iter().for_each(|t| self.clock.stop(t));
         let Some(w) = self.walk.take() else { return };
-        let key = w.keys[w.at].clone();
-        let Some(item) = self.items.iter().find(|i| i.key == key) else { return };
-        let hover = item.hover;
-        self.recent = (!hover).then(|| key.clone()).into_iter().chain(w.recent.into_iter().filter(|k| *k != key)).collect()
+        let Some(item) = self.items.iter().find(|i| i.key == w.keys[w.at]).cloned() else { return };
+        if w.at == 0 { return }
+        self.stepped = item.key.clone();
+        self.clock.restart(T::Stepping, 400);
+        self.open(&item)
     }
     pub fn go_space(&mut self, id: &str, again: bool) {
         if id == self.space && !again && !self.blank {

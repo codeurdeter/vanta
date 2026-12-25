@@ -155,7 +155,7 @@ impl Bar {
             online: false, settings_loaded: false, workspaces: Vec::new(), used: HashMap::new(),
             expanded: true, width: 240.0, sizing: false, filled: false, filled_back: String::new(), cleared: false, edge_wanted: 240.0, width_before: 240.0,
             room_given: 0.0, room_refused: false, room_asked: 0.0, room_late: false, numbers: false, held_since: 0.0, scroll: 0.0, glue_scroll: 0.0,
-            gap_at: String::new(), gap_count: 0, spaces: Vec::new(), space: String::new(), home_of: HashMap::new(), recent: Vec::new(), last_active: String::new(), blank: false, walk: None,
+            gap_at: String::new(), gap_count: 0, spaces: Vec::new(), space: String::new(), home_of: HashMap::new(), recent: Vec::new(), last_active: String::new(), blank: false, seen: Vec::new(), walk: None,
             stepped: String::new(), locked: Default::default(), old_pins: Vec::new(), brought: HashMap::new(), closed: Vec::new(),
             waiting: Vec::new(), placed: HashMap::new(), known: Default::default(), starting: false, start_wait: 0, closing: false, soon: false, pairs: Vec::new(), refloat: Vec::new(), relow: Vec::new(), wanted: String::new(), pending: String::new(),
             detaching: None, turned: Default::default(), settling: 0.0, fit_late: false, grid_tried: String::new(), last_float: String::new(), over_bar: HashMap::new(), welcomed: Default::default(), pushed: HashMap::new(), grab: None, grab_asked: false,
@@ -164,7 +164,7 @@ impl Bar {
             drag: None, drag_at: (0.0, 0.0), drag_out: None, drop_index: 0, drop_mark: None, drop_out: false, over_key: String::new(), merge_key: String::new(), over_space: String::new(), over_low: false, low_index: 0, low_mark: None,
             page: "", came_from: "", paged: false, editing: false, new_tab: false, listing: false, naming: None, query: String::new(), choice: 0, choices: Vec::new(), choices_of: String::new(), habits: Default::default(), apps: Rc::default(),
             usual: env("VANTA_APPS_JSON").and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default(),
-            past: Default::default(), hints: Vec::new(), projects: Vec::new(), files: Vec::new(), files_busy: false, talk: None, talk_shown: false, asking: false, fold_back: false, clicked_away: false, opening: None, draft: None, spare: None, taken: None, taking: false,
+            past: Default::default(), hints: Vec::new(), projects: Vec::new(), files: Vec::new(), files_busy: false, talk: None, talk_shown: false, asking: false, fold_back: false, clicked_away: false, opening: None, draft: None, spares: Vec::new(), airing: Vec::new(), said: Vec::new(), aired: Default::default(), hushed: Default::default(), taken: None, taking: false,
             options: String::new(), menu: None, pending_power: String::new(),
             players: Vec::new(), streams: Vec::new(), heard: HashMap::new(), heard_rest: Vec::new(), decks: Default::default(), asked_sound: HashMap::new(), sound_next: None, unseen: None, left: Vec::new(), flashed: "",
             kelvin: 6500, light: None, key_light: None, status: (false, false, None, false), terminal_ready: false, recording: None, screens: Vec::new(), clips: Vec::new(), format: "HH:mm  ddd d MMM".into(),
@@ -753,6 +753,17 @@ impl Bar {
         let view = self.focused().map(|f| f.view);
         let spec = (view.is_some() && self.windows.iter().any(|w| w.chrome() && Some(w.view) == view) && s.w - g.0 >= 1.0).then(|| self.spec(Layer::Top, g.0, 0.0, s.w - g.0, 4.0));
         self.face(("shield", 0), spec, |_, _, _| {});
+        // Alt+Tab, in the middle of the screen.
+        let spec = self.walk.as_ref().filter(|w| w.shown).map(|w| {
+            // In whole pixels, as it is drawn: a row that is cut would not be there at all.
+            let one = (super::view::WALK_ROW * g.1).round() + self.geo.gap.max(1) as f64;
+            let rows = w.keys.iter().filter(|k| self.items.iter().any(|i| i.key == **k)).count().min(((s.h - 80.0) * g.1 / one) as usize).max(1);
+            let (wide, high) = ((s.w - 40.0).min(520.0), ((rows as f64 * one + 2.0 * g.1.round()) / g.1).ceil());
+            // Between two pixels, one of its edges would be lost.
+            let whole = |from: f64| (0..20).map(|n| from.floor() + n as f64).find(|v| ((v * g.1).round() - v * g.1).abs() < 0.01).unwrap_or(from);
+            self.spec(Layer::Overlay, whole((s.w - wide) / 2.0), whole((s.h - high) / 2.0), wide, whole(high))
+        });
+        self.face(("walk", 0), spec, |b, u, r| if let Some(w) = &b.walk { b.draw_walk(u, r, w) });
         // Choices beside the bar.
         let lines: Vec<(String, Do)> = self.menu.as_ref().map_or(Vec::new(), |m| m.lines.clone());
         let gap = self.geo.gap as f64 / g.1.max(0.1);

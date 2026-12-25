@@ -81,6 +81,8 @@ pub struct Geo {
     pub sheet_most: i32,
     pub levels: Rect,
 }
+/// Points: how high a row of Alt+Tab is.
+pub const WALK_ROW: f64 = 38.0;
 pub const FIELD: Field<'static> = Field { sign: "search", hint: "", hint_color: DIM, ground: BLOCK, size: 14.0, left: 35.0, kind: Kind::Plain, align: Align::Left, secret: false, wrap: true };
 
 /// What the controls of a row show: buttons, volume, and a line with the time when what it plays has an end.
@@ -713,6 +715,18 @@ impl Bar {
             u.c.paragraph(rect(l.x + m, l.y + all as i32 + 2 * m, l.w - 2 * m, 1), text, 12.0, Kind::Plain, grey(QUIET), 4);
         }
     }
+    /// The icon of a page or of a program; empty for a page that has none, or none yet.
+    fn picture(&self, i: &Item) -> String {
+        if i.tab() {
+            return if embedded(&i.icon) { i.icon.to_string() } else { String::new() }
+        }
+        super::apps::lookup(&self.apps, &i.app).map(|a| a.icon.clone()).filter(|n| !n.is_empty()).unwrap_or(i.app.clone())
+    }
+    fn draw_picture(&self, u: &mut Ui, i: &Item, spot: Rect) {
+        if !u.icon(spot, &self.picture(i), 16.0, if i.discarded { 102 } else { 255 }) {
+            u.c.sign(spot, "globe", 16.0, grey(0x55555e))
+        }
+    }
     fn draw_row(&self, u: &mut Ui, i: &Item, r: Rect, cut: bool, down: bool) {
         let g = &self.geo;
         let id = key(&i.key);
@@ -745,9 +759,9 @@ impl Bar {
         let (asked, parts) = (self.options == i.key, self.deck_parts(i));
         // Where the page is, when it is not alone on the screen: a small map with its own part lit.
         let sketch = if self.expanded && !vacant { logic::sketch(i, &self.windows) } else { Vec::new() };
-        let mut left = if pictured || vacant { u.px(35.0) } else { u.px(12.0) };
+        let mut left = u.px(35.0);
         if !sketch.is_empty() {
-            let m = rect(r.x + u.px(if pictured { 30.0 } else { 5.0 }), r.y, u.px(42.0), tall);
+            let m = rect(r.x + u.px(30.0), r.y, u.px(42.0), tall);
             let map = ("map", id);
             let (dx, dy) = (u.px(7.0), (tall - u.px(18.0)) / 2);
             for p in &sketch {
@@ -767,14 +781,9 @@ impl Bar {
         if numbered && (pictured || vacant) {
             let ink = if vacant && !self.numbers && !here && !over { 0x44444c } else { WHITE };
             u.c.write_as(rect(r.x + u.px(10.0), r.y, u.px(16.0), tall), &(i.place + 1).to_string(), 13.0, Kind::Bold, grey(ink), Align::Middle);
-        } else if pictured {
+        } else {
             let spot = rect(r.x + u.px(10.0), r.y, u.px(16.0), tall);
-            let source = if i.tab() { if embedded(&i.icon) { i.icon.to_string() } else { String::new() } } else { super::apps::lookup(&self.apps, &i.app).map(|a| a.icon.clone()).filter(|n| !n.is_empty()).unwrap_or(i.app.clone()) };
-            if draft.is_some() {
-                u.c.sign(spot, "plus", 16.0, grey(WHITE))
-            } else if !u.icon(spot, &source, 16.0, if i.discarded { 102 } else { 255 }) {
-                u.c.sign(spot, "globe", 16.0, grey(0x55555e))
-            }
+            if draft.is_some() { u.c.sign(spot, "plus", 16.0, grey(WHITE)) } else { self.draw_picture(u, i, spot) }
         }
         // From the right: the cross, the arrow, the sound. The first two are always there, the sound when there is some.
         let mut right = r.right() - if cut { g.gap } else { 0 };
@@ -1087,6 +1096,33 @@ impl Bar {
             u.c.fill(r, grey(WHITE))
         }
     }
+    /// Alt+Tab: the rows from the one last seen, as many as there is room for around the one that is chosen.
+    pub fn draw_walk(&self, u: &mut Ui, r: Rect, w: &Walk) {
+        u.c.fill(r, grey(GROUND));
+        let edge = u.px(1.0);
+        let (r, h) = (r.inner(edge), u.px(WALK_ROW));
+        let most = ((r.h + u.gap) / (h + u.gap)).max(1) as usize;
+        let rows: Vec<(usize, &Item)> = w.keys.iter().enumerate().filter_map(|(n, k)| Some((n, self.items.iter().find(|i| i.key == *k)?))).collect();
+        let at = rows.iter().position(|(n, _)| *n == w.at).unwrap_or(0);
+        for (n, (own, i)) in rows.iter().skip((at + 1).saturating_sub(most)).take(most).enumerate() {
+            let (own, chosen) = (*own, *own == w.at);
+            let line = rect(r.x, r.y + n as i32 * (h + u.gap), r.w, h);
+            let name = ("walk", key(&i.key));
+            u.c.fill(line, grey(if chosen { 0x32323b } else if u.over(name) { 0x26262d } else { ROW }));
+            if chosen {
+                let w = u.px(3.0);
+                u.c.fill(rect(line.x, line.y, w, h), grey(WHITE))
+            }
+            self.draw_picture(u, i, rect(line.x + u.px(14.0), line.y, u.px(16.0), h));
+            let left = u.px(42.0);
+            u.c.write(rect(line.x + left, line.y, line.w - left - u.px(14.0), h), &i.title, 14.0, grey(if chosen { WHITE } else { 0xb4b4bc }), Align::Left);
+            u.hit(line, name, Act::Click(click(move |b| {
+                if let Some(w) = &mut b.walk { w.at = own }
+                b.tab_end()
+            })))
+        }
+        u.c.border(rect(r.x - edge, r.y - edge, r.w + 2 * edge, r.h + 2 * edge), edge, grey(0x3a3a42))
+    }
     /// The row itself under the pointer.
     fn draw_dragged(&self, u: &mut Ui) {
         let Some(i) = &self.drag else { return };
@@ -1094,7 +1130,8 @@ impl Bar {
         let w = if g.broad { g.list.w / 2 } else { g.list.w };
         let r = rect(g.list.x + (self.drag_at.0 as i32 - w / 2).clamp(0, g.list.w - w), g.list.y + self.drag_at.1 as i32 - g.row / 2, w, g.row);
         u.c.fill(r, faint(0x2b2b33, 0xe6));
-        let m = u.px(if self.expanded { 12.0 } else { 35.0 });
+        let m = u.px(35.0);
+        self.draw_picture(u, i, rect(r.x + u.px(10.0), r.y, u.px(16.0), r.h));
         u.c.write(rect(r.x + m, r.y, r.w - m, r.h), if self.drag_out.is_some() { "Float here" } else { &i.title }, 12.0, grey(WHITE), Align::Left);
     }
 
@@ -1120,7 +1157,7 @@ impl Bar {
                     value = match ready(&a.id) { None => "", Some(true) => "ready", Some(false) => "stopped" }.into()
                 }
                 Pick::Open(i) => {
-                    icon = if i.tab() { if embedded(&i.icon) { i.icon.to_string() } else { String::new() } } else { super::apps::lookup(&self.apps, &i.app).map(|a| a.icon.clone()).filter(|n| !n.is_empty()).unwrap_or(i.app.clone()) };
+                    icon = self.picture(i);
                     sign = if icon.is_empty() { "globe" } else { "" };
                     value = self.spaces.iter().filter(|_| self.spaces.len() > 1).find(|s| self.home_of.get(&i.key) == Some(&s.id)).map_or("open".into(), |s| s.name.clone())
                 }
