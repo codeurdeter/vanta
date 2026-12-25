@@ -1,7 +1,7 @@
 //! Where pages go: together, floating, in the bar; and what the compositor is asked for that.
 use super::bar::*;
 use super::logic::{self, Area, Corner, Held, Item, Line, Side, Win};
-use serde_json::json;
+use serde_json::{json, Value};
 
 
 fn layout_call(side: Side) -> String {
@@ -34,12 +34,19 @@ fn at_call(address: &str, x: f64, y: f64) -> String {
 }
 /// Chrome is told that it is full screen, so that it hides its own tabs; its window keeps its place.
 pub fn strip_call(address: &str) -> String {
-    format!("hl.dsp.window.fullscreen_state({{internal=0,client=2,action=\"set\",{}}})", win(address))
+    client_call(address, 2)
+}
+/// What the program itself believes: 2, that it has the whole screen; 0, that it does not.
+fn client_call(address: &str, full: u8) -> String {
+    format!("hl.dsp.window.fullscreen_state({{internal=0,client={full},action=\"set\",{}}})", win(address))
 }
 fn over_calls(address: &str, on: bool) -> Vec<String> {
     if on { vec![tag(address, "+over"), pin(address, true), format!("hl.dsp.window.alter_zorder({{mode=\"top\",{}}})", win(address))] } else { vec![pin(address, false), tag(address, "-over")] }
 }
 pub const RIM: f64 = 8.0;
+/// How long Chrome is left without a key nor a move of the pointer, in milliseconds (hush()): it writes over the page after 15 minutes.
+/// (VANTA_HUSH: another length, for the trials)
+static HUSH: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| crate::env("VANTA_HUSH").and_then(|t| t.parse().ok()).unwrap_or(600_000.0));
 pub const HEAD: f64 = 28.0;
 /// Around a floating page: its frame, with a head.
 fn framed(r: Area) -> Area {
@@ -446,7 +453,7 @@ impl Bar {
             self.welcomed.insert(a.clone());
             self.clock.restart(T::FloatHold, 600);
             self.last_float = format!("w{a}");
-            let mut calls = vec![tag(&a, "+hover"), tag(&a, "+born"), format!("hl.dsp.window.fullscreen_state({{internal=0,client=0,action=\"set\",{}}})", win(&a)), float(&a, true), size_call(&a, b.w, b.h), at_call(&a, b.x, b.y)];
+            let mut calls = vec![tag(&a, "+hover"), tag(&a, "+born"), client_call(&a, 0), float(&a, true), size_call(&a, b.w, b.h), at_call(&a, b.x, b.y)];
             calls.extend(under.as_ref().map(|u| move_call(&a, &u.0.to_string(), true)));
             calls.push(focus_call(&a));
             self.dispatch(calls);
@@ -1177,25 +1184,35 @@ impl Bar {
         }
     }
 
-    // ---- The empty window of Chrome that waits out of sight, and the menus of old programs --------------
-    /// It opens out of sight from the start. Said again when the settings of the compositor are read again; a rule is compared with the
+    // ---- The empty windows of Chrome that wait out of sight, and the menus of old programs --------------
+    /// They open out of sight from the start. Said again when the settings of the compositor are read again; a rule is compared with the
     /// whole title, which ends with the name of Chrome.
     pub fn spare_rule(&mut self) {
-        self.hypr.ask("eval hl.window_rule({name=\"vanta-ready\", match={class=\"^google-chrome.*\", initial_title=\"^Vanta spare.*\"}, workspace=\"special:spare silent\", no_initial_focus=true})", |_, _| {})
+        self.hypr.ask("eval hl.window_rule({name=\"vanta-ready\", match={class=\"^google-chrome.*\", initial_title=\"^Vanta spare.*\"}, workspace=\"special:spare silent\", no_initial_focus=true}) hl.window_rule({name=\"vanta-air\", match={tag=\"air\"}, opacity=\"0.01 override 0.01 override 0.01 override\", no_focus=true, no_anim=true})", |_, _| {})
     }
-    /// It is no page (extension/worker.js). Once a page has moved in it is one like any other, and comes to the screen as if it had
-    /// just been opened.
+    /// They are no pages (extension/worker.js). Once a page has moved in one it is one like any other, and comes to the screen as if it
+    /// had just been opened.
     pub fn spare_out(&mut self, list: &mut Vec<Win>) {
         // (the one that was just given a page keeps this title until the page has come)
-        let empty = |w: &Win| w.chrome() && w.title.starts_with("Vanta spare");
+        // (floating or not: it floats while it is over the screen, in air())
+        let empty = |w: &Win| w.browser() && w.title.starts_with("Vanta spare");
         if self.taken.as_ref().is_some_and(|a| !list.iter().any(|w| w.address == *a && empty(w))) {
             self.taken = None
         }
         let (idle, rest): (Vec<Win>, Vec<Win>) = list.drain(..).partition(|w| empty(w) && self.taken.as_ref() != Some(&w.address));
         *list = rest;
         // "ready": its page listens (spare.js); an extension of before 3.12 only knows how to move a page into it.
-        let since = |w: &Win| self.spare.as_ref().filter(|s| s.0.address == w.address).map_or(now(), |s| s.1);
-        self.spare = idle.iter().find(|w| w.view_name == "special:spare" && w.full_client == 2 && w.title.starts_with("Vanta spare, ready")).map(|w| (w.clone(), since(w)));
+        let page = |w: &Win| w.title.strip_prefix("Vanta spare, ready").map(|t| t.split_whitespace().next().and_then(|n| n.parse().ok()).unwrap_or(0));
+        let away = |a: &String| idle.iter().any(|w| w.address == *a && w.view_name == "special:spare" && w.full_client == 2);
+        // (this list may be from just before they were sent back: they are left alone until they are there)
+        let done = !self.clock.on(T::Aired);
+        let (back, out): (Vec<String>, Vec<String>) = std::mem::take(&mut self.airing).into_iter().filter(|a| idle.iter().any(|w| w.address == *a)).partition(|a| done && away(a));
+        self.airing = out;
+        self.aired.extend(back.into_iter().filter(|a| self.said.contains(a)));
+        // (one that was told again that it is full screen has everything to say again)
+        self.aired.retain(away);
+        let idle: Vec<Win> = idle.into_iter().filter(|w| !self.airing.contains(&w.address)).collect();
+        self.spares = idle.iter().filter(|w| w.view_name == "special:spare" && w.full_client == 2).filter_map(|w| Some((w.clone(), page(w)?))).collect();
         let mut calls: Vec<String> = idle.iter().filter(|w| w.view_name != "special:spare").map(|w| move_call(&w.address, "\"special:spare\"", false)).collect();
         // Full screen long before it is needed: what Chrome says about it is said to nobody.
         calls.extend(idle.iter().filter(|w| w.full_client != 2).map(|w| strip_call(&w.address)));
@@ -1203,7 +1220,60 @@ impl Bar {
         if idle.iter().any(|w| w.focus == 0 && w.view_name != "special:spare") {
             calls.push(match self.focused().map(|f| f.address.clone()) { Some(a) => focus_call(&a), None => empty_view() })
         }
-        self.dispatch(calls)
+        self.dispatch(calls);
+        self.air()
+    }
+    /// Chrome writes "To exit full screen…" over every window that comes to the full screen, and only counts its 4 seconds from the moment
+    /// they are drawn: over an empty window that nobody sees, they wait for the page. So each one is put over the screen for a moment,
+    /// at 1 % of its colours: nothing is seen, the pointer and the keyboard go through it, and Chrome has said it.
+    fn air(&mut self) {
+        // (nothing is drawn over a game that has the whole screen)
+        if !self.airing.is_empty() || self.focused().is_some_and(|w| w.full == 2) {
+            return;
+        }
+        self.airing = self.spares.iter().map(|s| s.0.address.clone()).filter(|a| !self.aired.contains(a)).collect();
+        if self.airing.is_empty() {
+            return;
+        }
+        // Out of the full screen first: what Chrome wrote while it was hidden is drawn already, and it would wait for it for ever.
+        let calls = self.airing.iter().flat_map(|a| [tag(a, "+air"), float(a, true), move_call(a, "\"+0\"", false), pin(a, true), client_call(a, 0)]).collect();
+        self.spares.clear();
+        self.said.clear();
+        self.dispatch(calls);
+        self.clock.restart(T::Airing, 300);
+        self.clock.restart(T::Aired, 6000)
+    }
+    pub fn air_full(&mut self) {
+        // (the full screen takes the pin away; without it, they would stay with the page of now when another one is opened)
+        self.dispatch(self.airing.iter().flat_map(|a| [strip_call(a), pin(a, true)]).collect())
+    }
+    /// Another page came to the screen: they followed it, and the compositor took the full screen from them on the way.
+    pub fn air_again(&mut self) {
+        if self.clock.on(T::Aired) {
+            self.clock.restart(T::Airing, 60);
+            self.clock.restart(T::Aired, 5700)
+        }
+    }
+    /// Chrome leaves the full screen by itself when it could not write: such a window has its turn once more.
+    pub fn air_end(&mut self) {
+        self.hypr.ask("j/clients", |b, text| {
+            let list: Vec<Win> = serde_json::from_str::<Vec<Value>>(text).unwrap_or_default().iter().map(Win::read).collect();
+            b.said = b.airing.iter().filter(|a| list.iter().any(|w| w.address == **a && w.full_client == 2)).cloned().collect();
+            // All in one picture: if Chrome saw that it leaves the full screen on the way, it would write once more.
+            b.dispatch(b.airing.iter().flat_map(|a| [pin(a, false), move_call(a, "\"special:spare\"", false), float(a, false), strip_call(a), tag(a, "-air")]).collect());
+            b.clock.restart(T::Read, 50)
+        })
+    }
+    /// It is written again at the first key or move of the pointer after a quarter of an hour without any, over a film for example. So the
+    /// page that has the keyboard is given a key that means nothing from time to time.
+    pub fn hush(&mut self) {
+        let Some(a) = self.focused().filter(|w| w.chrome()).map(|w| w.address.clone()).filter(|_| !self.needs()) else { return };
+        let t = now();
+        self.hushed.retain(|a, _| self.windows.iter().any(|w| w.address == *a));
+        if t - *self.hushed.entry(a.clone()).or_insert(t) >= *HUSH {
+            self.dispatch(vec![format!("hl.dsp.send_shortcut({{mods=\"\",key=\"F24\",{}}})", win(&a))]);
+            self.hushed.insert(a, t);
+        }
     }
     pub fn spare_taken(&mut self) {
         if self.detaching.is_some() {

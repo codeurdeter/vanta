@@ -134,8 +134,11 @@ impl Win {
     pub fn small(&self) -> bool {
         OWN.with_borrow(|own| !own.is_empty() && self.class.strip_prefix("chrome-").and_then(|c| c.strip_prefix(own.as_str())).is_some_and(|c| c.starts_with('-')))
     }
+    pub fn browser(&self) -> bool {
+        ["google-chrome", "google-chrome-stable"].contains(&&*self.class.to_ascii_lowercase())
+    }
     pub fn chrome(&self) -> bool {
-        (["google-chrome", "google-chrome-stable"].contains(&&*self.class.to_ascii_lowercase()) || self.small()) && (!self.floating || self.hovering() || self.docked()) && !self.born()
+        (self.browser() || self.small()) && (!self.floating || self.hovering() || self.docked()) && !self.born()
     }
     /// Pages and terminals follow the width they are given. A game, a video player or a picture only gets smaller.
     pub fn bends(&self) -> bool {
@@ -557,6 +560,12 @@ pub fn gathered(keys: &[String], group: &[String], arriving: &str) -> Vec<String
 pub fn tab_index(items: &[Item], keys: &[String], item: &Item) -> i64 {
     let same: HashSet<&str> = items.iter().filter(|i| i.tab() && i.window == item.window).map(|i| &*i.key).collect();
     keys.iter().filter(|k| same.contains(&***k)).position(|k| *k == item.key).map_or(-1, |n| n as i64)
+}
+/// Alt+Tab: the row on the screen (empty: none of them), then the others from the last one seen, then those never seen.
+pub fn last_seen(now: &str, seen: &[String], rows: &[String]) -> Vec<String> {
+    let old = seen.iter().filter(|k| rows.contains(k));
+    let new = rows.iter().filter(|k| !seen.contains(k));
+    [now.to_string()].into_iter().chain(old.chain(new).filter(|k| *k != now).cloned()).collect()
 }
 /// Row reached from `key` by going `by` rows down (or up), around the ends.
 pub fn neighbour<'a>(items: &[&'a Item], key: &str, by: i64) -> Option<&'a Item> {
@@ -1275,4 +1284,18 @@ pub fn paired<T: Clone>(list: &[T], mut long: impl FnMut(&T) -> bool) -> Vec<Vec
         if !alone && free { out.last_mut().unwrap().push(v.clone()); free = false } else { out.push(vec![v.clone()]); free = !alone }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn alt_tab_goes_from_the_last_page_seen_to_the_oldest() {
+        let words = |t: &str| t.split_whitespace().map(String::from).collect::<Vec<_>>();
+        let rows = words("a b c d e");
+        assert_eq!(last_seen("a", &words("a d gone b"), &rows), words("a d b c e"));
+        // From an empty place, the first press is the last page seen.
+        assert_eq!(last_seen("", &words("d b"), &rows)[1..], words("d b a c e"));
+        assert_eq!(last_seen("a", &[], &words("a")), words("a"));
+    }
 }

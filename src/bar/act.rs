@@ -252,15 +252,16 @@ impl Bar {
         }
     }
     /// The empty window that waits out of sight is on the screen in the same picture, and its page leaves at once: nothing has to be
-    /// opened. Not in its first seconds, while Chrome still writes over it ("To exit full screen…").
+    /// opened. First one where Chrome has already written what it always writes (air() in place.rs).
     fn take_spare(&mut self, url: &str, said: &str) -> bool {
-        if !self.online || self.detaching.is_some() || find::web(url).is_none() || !self.spare.as_ref().is_some_and(|s| now() - s.1 > 5000.0) {
+        if !self.online || self.detaching.is_some() || find::web(url).is_none() {
             return false;
         }
-        let mut w = self.spare.take().unwrap().0;
+        let Some(n) = self.spares.iter().position(|s| self.aired.contains(&s.0.address)).or((!self.spares.is_empty()).then_some(0)) else { return false };
+        let (mut w, page) = self.spares.remove(n);
         let a = w.address.clone();
         self.dispatch(vec![move_call(&a, EMPTY, true), strip_call(&a), focus_call(&a)]);
-        self.send(json!({"op": "take", "url": url, "title": said}));
+        self.send(json!({"op": "take", "url": url, "title": said, "id": page}));
         self.windows_text.clear();
         self.windows.iter_mut().filter(|o| o.focus >= 0).for_each(|o| o.focus += 1);
         (w.view, w.view_name, w.focus) = (own_view(&a), String::new(), 0);
@@ -823,7 +824,8 @@ impl Bar {
                 }
                 self.active_message = rest.into()
             }
-            "openwindow" | "closewindow" | "movewindowv2" | "workspacev2" | "fullscreen" | "changefloatingmode" => {}
+            "workspacev2" => self.air_again(),
+            "openwindow" | "closewindow" | "movewindowv2" | "fullscreen" | "changefloatingmode" => {}
             _ => return,
         }
         // They come in small bursts: one reading for each burst.
@@ -931,7 +933,8 @@ impl Bar {
                 self.read_windows()
             }
             T::SpaceHold | T::LowHold | T::FillHold => self.refresh(),
-            T::WalkEnd => self.tab_end(),
+            T::WalkEnd => self.walk = None,
+            T::WalkShow => if let Some(w) = &mut self.walk { w.shown = true },
             T::OldPins => self.old_pin(),
             T::ClosedEnd => self.closed.clear(),
             T::UndoEnd => if !self.starting { self.waiting.clear() },
@@ -984,8 +987,12 @@ impl Bar {
                 let heard = self.hypr.listen();
                 self.clock.restart(T::Heart, if heard { 30000 } else { 3000 });
                 self.read_windows();
+                self.hush();
+                if !self.airing.is_empty() && !self.clock.on(T::Aired) { self.air_end() }
                 self.poll_terminal(false)
             }
+            T::Airing => self.air_full(),
+            T::Aired => self.air_end(),
             T::Status => if self.page == "settings" { self.ask_status(); self.clock.restart(T::Status, 3000) },
             // The compositor does not announce resizes: read the result.
             T::Settled => {

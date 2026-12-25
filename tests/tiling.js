@@ -102,6 +102,24 @@ test('a search goes to the empty window that waits, which is never told as a pag
   } finally {global.setTimeout=later; delete global.chrome;}
 });
 
+test('a search goes to the empty window that the sidebar has shown, not to another one', async () => {
+  const blank='chrome-extension://own/spare.html', said=[], empty=(id,tab)=>({id,type:'normal',tabs:[{id:tab,windowId:id,active:true,index:0,title:'Vanta spare, ready '+tab,url:blank}]});
+  const windows=[{id:1,type:'normal',tabs:[{id:12,windowId:1,active:true,index:0,title:'A',url:'https://example.com/a'}]},empty(5,51),empty(6,61),empty(7,71)];
+  global.chrome={
+    runtime:{id:'own',getURL:p=>'chrome-extension://own/'+p,sendMessage:async m=>{said.push(m.tab); return true;}},
+    windows:{getAll:async q=>structuredClone(windows.filter(w=>!q?.windowTypes||q.windowTypes.includes(w.type))),update:async()=>{}},
+    tabs:{update:async()=>{}}
+  };
+  const {setTimeout:later}=global; global.setTimeout=(f,ms)=>{const t=later(f,ms);t.unref?.();return t;};
+  try {
+    await execute({op:'take',url:'https://example.com/b',title:'b',id:61});
+    await execute({op:'take',url:'https://example.com/c',title:'c',id:71});
+    // One that is gone, or an older sidebar that names none: the first that is left.
+    await execute({op:'take',url:'https://example.com/d',title:'d',id:99});
+    assert.deepEqual(said,[61,71,51]);
+  } finally {global.setTimeout=later; delete global.chrome;}
+});
+
 test('a closed page comes back, never the empty window that was closed after it', async () => {
   const back=[], blank='chrome-extension://own/spare.html';
   global.chrome={
