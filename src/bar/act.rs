@@ -9,11 +9,12 @@ use std::rc::Rc;
 /// Every command of the bar once: all are found by name in the field, the usual ones are tiles of the settings. French words are
 /// kept as search aliases. id, group, short name, name, words, sign, stops the computer.
 type Told = (&'static str, &'static str, &'static str, &'static str, &'static str, &'static str, bool);
-const ACTIONS: [Told; 33] = [
+const ACTIONS: [Told; 34] = [
     ("wifi", "link", "Wi-Fi", "Wi-Fi", "network internet reseau connexion", "wifi", false),
     ("hotspot", "link", "Hotspot", "Wi-Fi hotspot", "share connection partage partager connexion reseau point acces", "router", false),
     ("bluetooth", "link", "Bluetooth", "Bluetooth", "headphones device casque", "bluetooth", false),
     ("tailscale", "link", "Tailscale", "Tailscale", "vpn", "network", false),
+    ("claude-rc", "link", "Claude", "Claude Remote", "remote control code mobile distance veille claude-rc", "code", false),
     ("phone", "link", "Phone", "Phone", "kde connect telephone portable mobile android ring sonner envoyer", "smartphone", false),
     ("sound", "", "", "Sound", "volume mixer applications output microphone son melangeur casque micro", "volume-2", false),
     ("mute", "", "", "Mute", "silence volume couper son muet", "volume-x", false),
@@ -57,6 +58,7 @@ impl Bar {
                 "wifi" => a.on = self.status.0,
                 "hotspot" => a.on = self.status.3,
                 "tailscale" => a.on = self.status.1,
+                "claude-rc" => a.on = self.status.4,
                 "drive" => a.on = self.status.2 == Some(true),
                 "keys" => a.on = self.page == "keys",
                 "mute" if self.sounds.muted() => a.text = "Sound on".into(),
@@ -94,6 +96,14 @@ impl Bar {
             "battery" => self.show("battery"),
             "clipboard" => self.show("clipboard"),
             "tailscale" => self.run(&["tailscale", if self.status.1 { "down" } else { "up" }]),
+            "claude-rc" => {
+                let stop = self.status.4;
+                self.status.4 = !stop;
+                self.mail.job(
+                    move || jobs::said(&["systemctl", "--user", if stop { "stop" } else { "start" }, "claude-rc.service"]),
+                    |b: &mut Bar, _| b.ask_status(),
+                )
+            }
             "mute" => self.sounds.mute_main(),
             "drive" => self.run(&["systemctl", "--user", "restart", "rclone-drive.service"]),
             "area" => self.run(&["vanta-shot", "area"]),
@@ -1012,7 +1022,10 @@ impl Bar {
     pub fn ask_status(&mut self) {
         if self.personal {
             let s = self.system;
-            self.mail.job(move || s.status(), |b: &mut Bar, v| { let s = &v["status"]; b.status = (s["network"] == true, s["ip"] == true, s["drive"].as_bool(), s["hotspot"] == true) })
+            self.mail.job(move || s.status(), |b: &mut Bar, v| {
+                let s = &v["status"];
+                b.status = (s["network"] == true, s["ip"] == true, s["drive"].as_bool(), s["hotspot"] == true, s["remote"] == true)
+            })
         }
     }
 }

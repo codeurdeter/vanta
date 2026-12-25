@@ -1,11 +1,13 @@
 //! The system bus: the battery and how fast the computer goes, Bluetooth, the Wi-Fi.
 use super::bar::Bar;
+use crate::system::blue::{self, Event as BlueEvent};
 use crate::system::bus::{everything, Bus, Map, Read, Work};
 use super::core::Mail;
 use std::collections::HashMap;
 use std::sync::mpsc::Receiver;
+use std::sync::Arc;
 use zbus::blocking::{connection::Builder, Connection};
-use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
+use zbus::zvariant::{OwnedObjectPath, OwnedValue};
 
 const UPOWER: &str = "org.freedesktop.UPower";
 const MODES: (&str, &str) = ("org.freedesktop.UPower.PowerProfiles", "/org/freedesktop/UPower/PowerProfiles");
@@ -86,12 +88,26 @@ pub struct Wifi {
 
 pub fn open(mail: &Mail<Bar>) -> Bus {
     let (bus, line) = Bus::new();
+    let state = blue::Shared::default();
+    let shared = state.clone();
+    mail.send(move |bar| bar.pages.blue_agent = shared);
     let (own, mail) = (bus.clone(), mail.clone());
-    let _ = std::thread::Builder::new().stack_size(1 << 20).spawn(move || if let Err(e) = work(&own, line, &mail) { eprintln!("system: {e}") });
+    let _ = std::thread::Builder::new().stack_size(1 << 20).spawn(move || if let Err(e) = work(&own, line, &mail, state) { eprintln!("system: {e}") });
     bus
 }
-fn work(bus: &Bus, line: Receiver<Work>, mail: &Mail<Bar>) -> zbus::Result<()> {
-    let c = bus.listen(Builder::system(), &["type='signal',sender='org.freedesktop.UPower',interface='org.freedesktop.DBus.Properties'", "type='signal',path='/org/freedesktop/UPower/PowerProfiles',interface='org.freedesktop.DBus.Properties'"])?;
+fn work(bus: &Bus, line: Receiver<Work>, mail: &Mail<Bar>, blue_state: blue::Shared) -> zbus::Result<()> {
+    let to_bar = mail.clone();
+    let notify: blue::Notify = Arc::new(move |ev| {
+        to_bar.send(move |bar| bar.blue_event(ev));
+    });
+    let build = Builder::system().and_then(|b| b.serve_at(blue::AGENT_PATH, blue::Agent { state: blue_state.clone(), notify }));
+    let c = bus.listen(build, &[
+        "type='signal',sender='org.freedesktop.UPower',interface='org.freedesktop.DBus.Properties'",
+        "type='signal',path='/org/freedesktop/UPower/PowerProfiles',interface='org.freedesktop.DBus.Properties'",
+        "type='signal',sender='org.bluez'",
+        "type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.bluez'",
+    ])?;
+    blue::register(&c, &blue_state);
     let tell = || { let b = battery(&c); mail.send(move |bar| bar.battery_told(b)) };
     if !tell() {
         return Ok(());
@@ -101,9 +117,36 @@ fn work(bus: &Bus, line: Receiver<Work>, mail: &Mail<Bar>) -> zbus::Result<()> {
         match w {
             Work::Do(f) => f(&c),
             // Several pieces of news in a row make one reading.
-            Work::News(_) => {
-                std::thread::sleep(std::time::Duration::from_millis(20));
-                if !tell() { break }
+            Work::News(first) => {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+                let (mut power_news, mut blue_news, mut blue_owner) = (false, false, false);
+                let mut inspect = |m: &zbus::Message| {
+                    let h = m.header();
+                    let path = h.path().map_or("", |p| p.as_str());
+                    if h.member().is_some_and(|m| m.as_str() == "NameOwnerChanged") {
+                        blue_owner = true;
+                        blue_news = true;
+                    } else if path.starts_with("/org/bluez") {
+                        blue_news = true;
+                    } else {
+                        power_news = true;
+                    }
+                };
+                inspect(&first);
+                while matches!(line.peek(), Some(Work::News(_))) {
+                    if let Some(Work::News(m)) = line.next() {
+                        inspect(&m);
+                    }
+                }
+                if blue_owner {
+                    blue::register(&c, &blue_state);
+                }
+                if blue_news && !mail.send(|bar| if bar.page == "bluetooth" { bar.blue_read() }) {
+                    break;
+                }
+                if power_news && !tell() {
+                    break;
+                }
             }
         }
     }
@@ -139,6 +182,9 @@ fn blue(c: &Connection) -> Blue {
         (paired || !nameless(&d.text("Name"))).then(|| Device { path: p.to_string(), address: d.text("Address"), name: d.text("Alias"), kind: d.text("Icon"), paired, connected: d.yes("Connected"), battery: f.get("org.bluez.Battery1").map(|b| b.number("Percentage") as i64) })
     }).collect();
     let on = own.yes("Powered");
+    if on {
+        blue::ensure_ready(c, &path, own);
+    }
     devices.sort_by(|a, b| (b.connected, b.paired).cmp(&(a.connected, a.paired)).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
     Blue { adapter: path, on, searching: own.yes("Discovering"), devices: if on { devices } else { Vec::new() } }
 }
@@ -213,14 +259,33 @@ impl Bar {
         self.system_bus.ask(move |c| { let b = blue(c); mail.send(move |s| if s.page == "bluetooth" { s.blue_told(b) }); })
     }
     fn blue_told(&mut self, b: Blue) {
-        if b.on && !b.searching && !self.pages.looking {
+        {
+            let mut s = self.pages.blue_agent.lock().unwrap();
+            s.open = self.page == "bluetooth";
+            s.paired = b.devices.iter().filter(|d| d.paired).map(|d| d.path.clone()).collect();
+        }
+        if b.on && !b.searching && !self.pages.looking && self.pages.pairing.is_empty() {
             self.system_bus.call(BLUEZ, &b.adapter, "org.bluez.Adapter1", "StartDiscovery", ());
             self.blue_read()
         }
-        self.pages.looking = b.on;
+        if self.pages.pairing.is_empty() {
+            self.pages.looking = b.on;
+        }
         self.pages.blue = b
     }
     pub fn blue_quiet(&mut self) {
+        {
+            let mut s = self.pages.blue_agent.lock().unwrap();
+            s.open = false;
+            if s.target.is_empty() {
+                s.pending = None;
+            }
+        }
+        self.pages.blue_confirm = None;
+        if self.pages.pairing.is_empty() {
+            self.pages.blue_say = (String::new(), String::new());
+            self.pages.blue_code_for.clear();
+        }
         let b = std::mem::take(&mut self.pages.blue);
         self.pages.looking = false;
         if b.on {
@@ -230,36 +295,118 @@ impl Bar {
     pub fn blue_power(&mut self, on: bool) {
         self.pages.blue.on = on;
         let path = self.pages.blue.adapter.clone();
-        self.system_bus.set(BLUEZ, &path, "org.bluez.Adapter1", "Powered", on)
+        self.system_bus.set(BLUEZ, &path, "org.bluez.Adapter1", "Powered", on);
+        if on {
+            self.system_bus.set(BLUEZ, &path, "org.bluez.Adapter1", "Pairable", true);
+            self.system_bus.set(BLUEZ, &path, "org.bluez.Adapter1", "Connectable", true);
+            self.pages.looking = false;
+            self.blue_read();
+        }
+    }
+    pub fn blue_event(&mut self, ev: BlueEvent) {
+        match ev {
+            BlueEvent::Step(seq, step) => if self.pages.blue_seq == seq {
+                self.pages.blue_step = step;
+                self.pages.blue_say = (String::new(), String::new());
+            },
+            BlueEvent::Say(path, text) => {
+                self.pages.blue_say = (path, text);
+            }
+            BlueEvent::Confirm(path, code) => {
+                self.pages.blue_confirm = Some((path, code));
+            }
+            BlueEvent::AskCode(path, digits) => {
+                self.pages.blue_code_for = path;
+                self.pages.blue_digits = digits;
+                self.pages.focus_on("blue_code", "", false);
+                self.editing = true;
+            }
+            BlueEvent::Clear => {
+                self.pages.blue_say = (String::new(), String::new());
+                self.pages.blue_confirm = None;
+                if !self.pages.blue_code_for.is_empty() {
+                    self.pages.blue_code_for.clear();
+                    if self.pages.active == Some("blue_code") {
+                        self.typing_end();
+                    }
+                }
+            }
+        }
+    }
+    pub fn blue_code_submit(&mut self, code: String) {
+        self.pages.blue_code_for.clear();
+        blue::answer(&self.pages.blue_agent, code);
+    }
+    pub fn blue_code_cancel(&mut self) {
+        self.pages.blue_code_for.clear();
+        blue::cancel_prompt(&self.pages.blue_agent);
     }
     pub fn blue_pick(&mut self, d: &Device) {
         self.pages.problem.clear();
-        if d.connected || d.paired {
-            return self.system_bus.call(BLUEZ, &d.path, "org.bluez.Device1", if d.connected { "Disconnect" } else { "Connect" }, ());
-        }
-        if !self.pages.pairing.is_empty() {
+        if self.pages.blue_confirm.as_ref().is_some_and(|(p, _)| p == &d.path) {
+            self.pages.blue_confirm = None;
+            blue::answer(&self.pages.blue_agent, "ok".into());
             return;
         }
+        // Clicking the busy device again cancels the attempt instead of blocking for half a minute.
+        if self.pages.pairing == d.address {
+            let old = std::mem::take(&mut self.pages.pairing_path);
+            self.pages.pairing.clear();
+            self.pages.blue_step = "";
+            self.pages.blue_seq = self.pages.blue_seq.wrapping_add(1);
+            self.blue_event(BlueEvent::Clear);
+            {
+                let mut s = self.pages.blue_agent.lock().unwrap();
+                s.target.clear();
+                s.pending = None;
+            }
+            blue::cancel_device(old);
+            self.pages.looking = false;
+            self.blue_read();
+            return;
+        }
+        if !self.pages.pairing_path.is_empty() {
+            blue::cancel_device(std::mem::take(&mut self.pages.pairing_path));
+        }
+        self.blue_event(BlueEvent::Clear);
+        self.pages.blue_seq = self.pages.blue_seq.wrapping_add(1);
+        let seq = self.pages.blue_seq;
         self.pages.pairing = d.address.clone();
-        let (address, path) = (d.address.clone(), d.path.clone());
-        self.mail.job(move || super::jobs::said(&["bluetoothctl", "--agent", "NoInputNoOutput", "--timeout", "25", "pair", &address]), move |s: &mut Bar, _| {
-            s.pages.pairing.clear();
-            let mail = s.mail.clone();
-            s.system_bus.ask(move |c| {
-                let paired = everything(c, BLUEZ, &path, "org.bluez.Device1").is_some_and(|m| m.yes("Paired"));
-                if paired {
-                    let _ = c.call_method(Some(BLUEZ), &*path, Some("org.freedesktop.DBus.Properties"), "Set", &("org.bluez.Device1", "Trusted", Value::from(true)));
-                    let _ = c.call_method(Some(BLUEZ), &*path, Some("org.bluez.Device1"), "Connect", &());
-                } else {
-                    mail.send(|s| s.pages.problem = "Not paired. Is it in pairing mode?".into());
+        self.pages.pairing_path = d.path.clone();
+        self.pages.blue_step = if d.connected { "disconnecting…" } else if d.paired { "connecting…" } else { "pairing…" };
+        if d.paired {
+            self.pages.looking = false;
+        }
+        let (adapter, path, kind, paired, connected) = (self.pages.blue.adapter.clone(), d.path.clone(), d.kind.clone(), d.paired, d.connected);
+        let (state, bus, to_bar) = (self.pages.blue_agent.clone(), self.system_bus.clone(), self.mail.clone());
+        let notify: blue::Notify = Arc::new(move |ev| {
+            to_bar.send(move |bar| bar.blue_event(ev));
+        });
+        self.mail.job(
+            move || blue::act(&adapter, &path, &kind, paired, connected, &state, &bus, &notify, seq),
+            move |s: &mut Bar, err| {
+                if s.pages.blue_seq != seq {
+                    return;
                 }
-            })
-        })
+                s.pages.pairing.clear();
+                s.pages.pairing_path.clear();
+                s.pages.blue_step = "";
+                s.blue_event(BlueEvent::Clear);
+                s.pages.problem = err;
+                if s.page == "bluetooth" {
+                    s.pages.looking = false;
+                    s.blue_read();
+                }
+            },
+        )
     }
     pub fn blue_forget(&mut self, d: &Device) {
         if let Ok(p) = OwnedObjectPath::try_from(d.path.clone()) {
+            self.pages.blue_agent.lock().unwrap().paired.remove(&d.path);
             let own = self.pages.blue.adapter.clone();
-            self.system_bus.call(BLUEZ, &own, "org.bluez.Adapter1", "RemoveDevice", p)
+            self.system_bus.call(BLUEZ, &own, "org.bluez.Adapter1", "RemoveDevice", p);
+            self.pages.looking = false;
+            self.blue_read();
         }
     }
     // ---- Wi-Fi: one click joins a known or open network, a protected one asks for its password

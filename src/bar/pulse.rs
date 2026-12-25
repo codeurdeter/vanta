@@ -33,6 +33,94 @@ type Line = Arc<Mutex<Option<(UnixStream, u16)>>>;
 pub struct Sounds {
     now: Told,
     line: Line,
+    ready: bool,
+    before_sink: String,
+    before_source: String,
+}
+
+fn is_blue(name: &str) -> bool {
+    name.starts_with("bluez_")
+}
+
+fn fallback_place(list: &[Place], preferred: &str, sink: bool) -> Option<String> {
+    if !preferred.is_empty() && list.iter().any(|p| p.name == preferred) {
+        return Some(preferred.to_string());
+    }
+    if let Some(bt) = list.iter().find(|p| is_blue(&p.name)) {
+        return Some(bt.name.clone());
+    }
+    if sink {
+        if let Some(built_in) = list.iter().find(|p| {
+            let n = p.name.to_lowercase();
+            !is_blue(&p.name) && !n.contains("hdmi") && !n.contains("displayport")
+        }) {
+            return Some(built_in.name.clone());
+        }
+    }
+    list.iter().find(|p| !is_blue(&p.name)).or_else(|| list.first()).map(|p| p.name.clone())
+}
+
+fn plan_switch(was: &Told, told: &Told, ready: &mut bool, before_sink: &mut String, before_source: &mut String) -> (Option<String>, Option<String>) {
+    if told.sinks.is_empty() && told.sources.is_empty() {
+        *ready = false;
+        return (None, None);
+    }
+    let remember_non_blue = |list: &[Place], current: &str, slot: &mut String, sink: bool| {
+        if !current.is_empty() && !is_blue(current) && list.iter().any(|p| p.name == current) {
+            *slot = current.to_string();
+        } else if slot.is_empty() || !list.iter().any(|p| p.name == *slot) {
+            if let Some(fb) = list
+                .iter()
+                .find(|p| {
+                    let n = p.name.to_lowercase();
+                    !is_blue(&p.name) && (!sink || (!n.contains("hdmi") && !n.contains("displayport")))
+                })
+                .or_else(|| list.iter().find(|p| !is_blue(&p.name)))
+            {
+                *slot = fb.name.clone();
+            }
+        }
+    };
+    if !*ready {
+        *ready = true;
+        remember_non_blue(&told.sinks, &told.sink, before_sink, true);
+        remember_non_blue(&told.sources, &told.source, before_source, false);
+        let fix_sink = (is_blue(&told.sink) && !told.sinks.iter().any(|s| s.name == told.sink))
+            .then(|| fallback_place(&told.sinks, before_sink, true))
+            .flatten();
+        let fix_source = (is_blue(&told.source) && !told.sources.iter().any(|s| s.name == told.source))
+            .then(|| fallback_place(&told.sources, before_source, false))
+            .flatten();
+        return (fix_sink, fix_source);
+    }
+
+    let added_blue = told.sinks.iter().find(|s| is_blue(&s.name) && !was.sinks.iter().any(|w| w.name == s.name));
+    let next_sink = if let Some(bt) = added_blue {
+        if !was.sink.is_empty() && !is_blue(&was.sink) && told.sinks.iter().any(|s| s.name == was.sink) {
+            *before_sink = was.sink.clone();
+        } else {
+            remember_non_blue(&told.sinks, &told.sink, before_sink, true);
+        }
+        Some(bt.name.clone())
+    } else if (is_blue(&was.sink) && !told.sinks.iter().any(|s| s.name == was.sink))
+        || (is_blue(&told.sink) && !told.sinks.iter().any(|s| s.name == told.sink))
+    {
+        fallback_place(&told.sinks, before_sink, true)
+    } else {
+        remember_non_blue(&told.sinks, &told.sink, before_sink, true);
+        None
+    };
+
+    let next_source = if (is_blue(&was.source) && !told.sources.iter().any(|s| s.name == was.source))
+        || (is_blue(&told.source) && !told.sources.iter().any(|s| s.name == told.source))
+    {
+        fallback_place(&told.sources, before_source, false)
+    } else {
+        remember_non_blue(&told.sources, &told.source, before_source, false);
+        None
+    };
+
+    (next_sink, next_source)
 }
 
 fn text(s: &Option<CString>) -> String {
@@ -66,7 +154,7 @@ impl Sounds {
             }
             std::thread::sleep(Duration::from_secs(3))
         });
-        Sounds { now: Told::default(), line }
+        Sounds { now: Told::default(), line, ready: false, before_sink: String::new(), before_source: String::new() }
     }
     fn say(&self, c: p::Command) {
         if let Some((line, version)) = self.line.lock().unwrap().as_mut() {
@@ -122,8 +210,27 @@ impl Sounds {
     }
     pub fn choose(&mut self, name: &str, sink: bool) {
         let Ok(c) = CString::new(name) else { return };
-        if sink { self.now.sink = name.into() } else { self.now.source = name.into() }
-        self.say(if sink { p::Command::SetDefaultSink(c) } else { p::Command::SetDefaultSource(c) })
+        if sink {
+            if !is_blue(name) {
+                self.before_sink = name.into();
+            }
+            let id = self.now.sinks.iter().find(|s| s.name == name).map(|s| s.id);
+            self.now.sink = name.into();
+            self.say(p::Command::SetDefaultSink(c.clone()));
+            for s in &self.now.streams {
+                self.say(p::Command::MoveSinkInput(p::MoveStreamParams {
+                    index: Some(s.id),
+                    device_index: id,
+                    device_name: id.is_none().then(|| c.clone()),
+                }));
+            }
+        } else {
+            if !is_blue(name) {
+                self.before_source = name.into();
+            }
+            self.now.source = name.into();
+            self.say(p::Command::SetDefaultSource(c));
+        }
     }
     pub fn stream(&self, s: &Stream, volume: Option<f64>, muted: Option<bool>) {
         if let Some(m) = muted {
@@ -136,12 +243,25 @@ impl Sounds {
 }
 impl Bar {
     fn sounds_told(&mut self, told: Told) {
-        if told == self.sounds.now {
+        if told == self.sounds.now && self.sounds.ready {
             return;
         }
+        let (to_sink, to_source) = plan_switch(
+            &self.sounds.now,
+            &told,
+            &mut self.sounds.ready,
+            &mut self.sounds.before_sink,
+            &mut self.sounds.before_source,
+        );
         let streams = told.streams != self.streams;
         self.streams = told.streams.clone();
         self.sounds.now = told;
+        if let Some(sink) = to_sink {
+            self.sounds.choose(&sink, true);
+        }
+        if let Some(source) = to_source {
+            self.sounds.choose(&source, false);
+        }
         if streams {
             self.refresh()
         }
@@ -236,4 +356,52 @@ fn place_of(id: u32, name: &CStr, description: &Option<CString>, props: &p::Prop
     let label = if !nick.is_empty() && long.chars().count() > 34 { &nick } else if !long.is_empty() { &long } else if !nick.is_empty() { &nick } else { &name };
     let label = label.strip_prefix("Built-in Audio ").map_or(label.clone(), |l| format!("Built-in {l}"));
     Place { id, label, short: if nick.is_empty() { long } else { nick }, volume: loud(volume), muted, channels: volume.channels().len(), name }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sink(id: u32, name: &str) -> Place {
+        Place { id, name: name.into(), label: name.into(), short: name.into(), volume: 0.5, muted: false, channels: 2 }
+    }
+
+    #[test]
+    fn bluetooth_output_switches_on_connect_and_restores_previous_on_disconnect() {
+        let alsa = sink(1, "alsa_output.pci-0000_00_1f.3.analog-stereo");
+        let hdmi = sink(2, "alsa_output.pci-0000_00_1f.3.hdmi-stereo");
+        let jabra = sink(3, "bluez_output.11_22_33_44_55_66.1");
+
+        let (mut ready, mut before_sink, mut before_src) = (false, String::new(), String::new());
+        let t0 = Told { sinks: vec![alsa.clone(), hdmi.clone()], sink: hdmi.name.clone(), ..Told::default() };
+        assert_eq!(plan_switch(&Told::default(), &t0, &mut ready, &mut before_sink, &mut before_src), (None, None));
+        assert_eq!(before_sink, hdmi.name);
+
+        // Bluetooth connects -> automatically switches to Jabra and remembers HDMI.
+        let t1 = Told { sinks: vec![alsa.clone(), hdmi.clone(), jabra.clone()], sink: hdmi.name.clone(), ..Told::default() };
+        assert_eq!(plan_switch(&t0, &t1, &mut ready, &mut before_sink, &mut before_src).0.as_deref(), Some(jabra.name.as_str()));
+        assert_eq!(before_sink, hdmi.name);
+
+        // Subsequent updates while connected do NOT fight manual choices.
+        let t2 = Told { sinks: vec![alsa.clone(), hdmi.clone(), jabra.clone()], sink: jabra.name.clone(), ..Told::default() };
+        assert_eq!(plan_switch(&t1, &t2, &mut ready, &mut before_sink, &mut before_src), (None, None));
+
+        // Bluetooth disconnects -> automatically switches back to HDMI (what was active before).
+        let t3 = Told { sinks: vec![alsa.clone(), hdmi.clone()], sink: jabra.name.clone(), ..Told::default() };
+        assert_eq!(plan_switch(&t2, &t3, &mut ready, &mut before_sink, &mut before_src).0.as_deref(), Some(hdmi.name.as_str()));
+    }
+
+    #[test]
+    fn startup_with_bluetooth_already_connected_falls_back_to_built_in_on_disconnect() {
+        let alsa = sink(1, "alsa_output.pci-0000_00_1f.3.analog-stereo");
+        let jabra = sink(2, "bluez_output.11_22_33_44_55_66.1");
+        let (mut ready, mut before_sink, mut before_src) = (false, String::new(), String::new());
+
+        let t0 = Told { sinks: vec![alsa.clone(), jabra.clone()], sink: jabra.name.clone(), ..Told::default() };
+        assert_eq!(plan_switch(&Told::default(), &t0, &mut ready, &mut before_sink, &mut before_src), (None, None));
+        assert_eq!(before_sink, alsa.name);
+
+        let t1 = Told { sinks: vec![alsa.clone()], sink: alsa.name.clone(), ..Told::default() };
+        assert_eq!(plan_switch(&t0, &t1, &mut ready, &mut before_sink, &mut before_src).0.as_deref(), Some(alsa.name.as_str()));
+    }
 }

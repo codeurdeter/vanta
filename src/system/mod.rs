@@ -1,6 +1,7 @@
 //! The computer around the bar, one file for each thing.
 pub mod ask;
 pub mod battery;
+pub mod blue;
 pub mod bus;
 pub mod clip;
 pub mod files;

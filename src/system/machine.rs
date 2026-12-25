@@ -138,7 +138,14 @@ impl System {
             let place = std::fs::canonicalize(&home).unwrap_or(home.into()).join("drive");
             std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default().lines().any(|l| l.split(' ').nth(4).is_some_and(|p| Path::new(p) == place))
         });
-        json!({"status": {"network": network, "ip": vpn, "drive": drive, "hotspot": up(super::wifi::HOTSPOT)}})
+        let uid = rustix::process::getuid().as_raw();
+        let remote = [
+            format!("/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service/app.slice/claude-rc.service/cgroup.procs"),
+            format!("/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service/claude-rc.service/cgroup.procs"),
+        ]
+        .iter()
+        .any(|p| std::fs::read_to_string(p).is_ok_and(|s| !s.trim().is_empty()));
+        json!({"status": {"network": network, "ip": vpn, "drive": drive, "hotspot": up(super::wifi::HOTSPOT), "remote": remote}})
     }
 }
 
@@ -228,5 +235,11 @@ mod tests {
         let fields = u32::from_le_bytes(m[12..16].try_into().unwrap()) as usize;
         assert_eq!((16 + fields).next_multiple_of(8) + 4, m.len());
         assert_eq!(&m[16..27], b"\x01\x01o\0\x02\0\0\0/x\0");
+    }
+
+    #[test]
+    fn status_includes_remote_field() {
+        let s = super::System::new().status();
+        assert!(s["status"]["remote"].is_boolean());
     }
 }

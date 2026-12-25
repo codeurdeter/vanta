@@ -256,7 +256,7 @@ pub struct Bar {
     pub kelvin: i64,
     pub light: Option<i64>,
     pub key_light: Option<(i64, i64)>,
-    pub status: (bool, bool, Option<bool>, bool),
+    pub status: (bool, bool, Option<bool>, bool, bool),
     pub terminal_ready: bool,
     pub recording: Option<u32>,
     pub screens: Vec<(String, i64)>,

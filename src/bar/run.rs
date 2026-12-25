@@ -167,7 +167,7 @@ impl Bar {
             past: Default::default(), hints: Vec::new(), projects: Vec::new(), files: Vec::new(), files_busy: false, talk: None, talk_shown: false, asking: false, fold_back: false, clicked_away: false, opening: None, draft: None, spare: None, taken: None, taking: false,
             options: String::new(), menu: None, pending_power: String::new(),
             players: Vec::new(), streams: Vec::new(), heard: HashMap::new(), heard_rest: Vec::new(), decks: Default::default(), asked_sound: HashMap::new(), sound_next: None, unseen: None, left: Vec::new(), flashed: "",
-            kelvin: 6500, light: None, key_light: None, status: (false, false, None, false), terminal_ready: false, recording: None, screens: Vec::new(), clips: Vec::new(), format: "HH:mm  ddd d MMM".into(),
+            kelvin: 6500, light: None, key_light: None, status: (false, false, None, false, false), terminal_ready: false, recording: None, screens: Vec::new(), clips: Vec::new(), format: "HH:mm  ddd d MMM".into(),
             battery: Default::default(), warned: 100, shortcuts: Vec::new(), notes: Vec::new(), fresh: Vec::new(), quiet: false, tray: Vec::new(), old_tray: Vec::new(), menu_due: 0.0, menus: Default::default(), active_message: String::new(),
             icons: RefCell::default(), pages: Default::default(), before: Before::default(), times: (0.0, 0.0), gone: false, mail,
         }

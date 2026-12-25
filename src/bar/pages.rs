@@ -39,8 +39,16 @@ pub struct Pages {
     inner: RefCell<HashMap<&'static str, i32>>,
     pub looking: bool,
     pub blue: Blue,
+    pub blue_agent: crate::system::blue::Shared,
     pub wifi: Wifi,
     pub pairing: String,
+    pub pairing_path: String,
+    pub blue_step: &'static str,
+    pub blue_seq: u64,
+    pub blue_say: (String, String),
+    pub blue_confirm: Option<(String, u32)>,
+    pub blue_code_for: String,
+    pub blue_digits: bool,
     pub problem: String,
     pub asking: String,
     pub joining: String,
@@ -83,7 +91,10 @@ impl Pages {
         (self.tall, self.clip_at, self.ticks, self.shown) = (0, 0, 0, false);
         self.scroll.clear();
         self.inner.borrow_mut().clear();
-        self.problem.clear();
+        if page != "bluetooth" || self.pairing.is_empty() {
+            self.problem.clear();
+        }
+        self.blue_agent.lock().unwrap().open = page == "bluetooth";
         self.asking.clear();
         self.zoom.clear();
         self.active = (page == "clipboard").then_some("clip");
@@ -198,7 +209,7 @@ impl Bar {
             return self.end_edit();
         }
         if let Some(n) = self.pages.active.take() {
-            if n.starts_with("zoom") || n.starts_with("num") || n == "password" {
+            if n.starts_with("zoom") || n.starts_with("num") || n == "password" || n == "blue_code" {
                 self.pages.fields.remove(n);
             }
         }
@@ -218,6 +229,10 @@ impl Bar {
                 "clip" | "date" => self.leave_page(),
                 "password" => {
                     self.pages.asking.clear();
+                    self.typing_end()
+                }
+                "blue_code" => {
+                    self.blue_code_cancel();
                     self.typing_end()
                 }
                 _ => self.typing_end(),
@@ -273,11 +288,12 @@ impl Bar {
         }
     }
     fn write_in(&mut self, name: &'static str, text: &str) {
-        let number = name.starts_with("zoom") || name.starts_with("num");
+        let number = name.starts_with("zoom") || name.starts_with("num") || (name == "blue_code" && self.pages.blue_digits);
         if number && !text.bytes().all(|b| b.is_ascii_digit()) {
             return;
         }
-        if self.pages.write(name, text, if number { 5 } else if name == "date" { 80 } else { 8000 }) {
+        let most = if name == "blue_code" { 16 } else if number { 5 } else if name == "date" { 80 } else { 8000 };
+        if self.pages.write(name, text, most) {
             self.letters(name)
         }
     }
@@ -318,6 +334,13 @@ impl Bar {
                 }
                 self.typing_end();
                 self.wifi_join(own)
+            }
+            "blue_code" => {
+                if text.is_empty() {
+                    return;
+                }
+                self.typing_end();
+                self.blue_code_submit(text)
             }
             _ => {
                 self.typing_end();
@@ -542,11 +565,14 @@ impl Bar {
         if all.is_empty() {
             return;
         }
-        let r = d.next(u.px(54.0));
-        for (a, r) in all.iter().zip(cells(r, u.gap, &vec![Cell::Share(1.0); all.len()])) {
-            let asked = a.power && self.pending_power == a.id;
-            let own = a.clone();
-            u.tile(r, ("tile", key(&a.id)), a.glyph, if asked { "Sure?" } else { a.tile }, a.on || asked, false, click(move |b| b.act(&own)))
+        let per = if all.len() > 5 && d.r.w < u.px(312.0) { (all.len() + 1) / 2 } else { all.len() };
+        for row in all.chunks(per) {
+            let r = d.next(u.px(54.0));
+            for (a, r) in row.iter().zip(cells(r, u.gap, &vec![Cell::Share(1.0); row.len()])) {
+                let asked = a.power && self.pending_power == a.id;
+                let own = a.clone();
+                u.tile(r, ("tile", key(&a.id)), a.glyph, if asked { "Sure?" } else { a.tile }, a.on || asked, false, click(move |b| b.act(&own)))
+            }
         }
     }
     fn modes(&self, u: &mut Ui, d: &mut Down) {
@@ -1032,25 +1058,31 @@ impl Bar {
         let (b, there) = (&p.blue, !p.blue.adapter.is_empty());
         let on = b.on;
         let own: Vec<Own> = if there { vec![("power", "", on, click(move |b| b.blue_power(!on)))] } else { Vec::new() };
-        self.head(u, d, if there || p.ticks == 0 { "Bluetooth" } else { "No Bluetooth" }, if on && b.searching { "searching…" } else { "" }, own);
+        let status = if !on { "" } else if !p.blue_step.is_empty() { p.blue_step } else if b.searching { "searching…" } else { "" };
+        self.head(u, d, if there || p.ticks == 0 { "Bluetooth" } else { "No Bluetooth" }, status, own);
         let one = u.px(28.0);
         let r = d.next(u.px(224.0).min(self.left(d, one + u.gap)));
+        let extra = (!p.blue_code_for.is_empty() as i32 + !p.blue_say.1.is_empty() as i32) * (one + u.gap);
+        let all = (b.devices.len() as i32 * (one + u.gap) - u.gap + extra).max(0);
         let whole = u.c.clip;
         u.c.clip = whole.cut(&r);
-        let y = self.slide(u, r, "blue", b.devices.len() as i32 * (one + u.gap) - u.gap);
+        let y = self.slide(u, r, "blue", all);
         let mut l = Down::new(rect(r.x, y, r.w, r.h), u.gap);
         for dev in &b.devices {
             let line = l.next(one);
             let has = |words: &[&str]| words.iter().any(|w| dev.kind.contains(w));
-            let sign = if has(&["headset", "headphone", "audio"]) { "headphones" } else if has(&["mouse"]) { "mouse" } else if has(&["keyboard"]) { "keyboard" } else if has(&["phone"]) { "smartphone" } else if has(&["gaming"]) { "gamepad-2" } else { "circle" };
-            let value = if p.pairing == dev.address { "…".into() } else if dev.connected { dev.battery.map_or("connected".into(), |b| format!("{b} %")) } else if dev.paired { String::new() } else { "new".into() };
+            let sign = if has(&["headset", "headphone", "audio"]) { "headphones" } else if has(&["mouse"]) { "mouse" } else if has(&["keyboard"]) { "keyboard" } else if has(&["phone"]) { "smartphone" } else if has(&["gaming", "joypad"]) { "gamepad-2" } else { "circle" };
+            let confirm = p.blue_confirm.as_ref().filter(|(path, _)| path == &dev.path).map(|(_, code)| format!("accept {code:06}"));
+            let busy = (p.pairing == dev.address).then_some(if p.blue_step.is_empty() { "pairing…" } else { p.blue_step });
+            let value = if let Some(c) = &confirm { c.clone() } else if let Some(step) = busy { step.into() } else if dev.connected { dev.battery.map_or("connected".into(), |b| format!("{b} %")) } else if dev.paired { String::new() } else { "new".into() };
             let (own, y) = (dev.clone(), line.y as f64 / u.c.scale);
-            u.line(line, ("dev", key(&dev.address)), Line { sign, text: &dev.name, value: &value, on: dev.connected, ..Line::default() }, Rc::new(move |b, button| {
+            u.line(line, ("dev", key(&dev.address)), Line { sign, text: &dev.name, value: &value, on: dev.connected || busy.is_some() || confirm.is_some(), ..Line::default() }, Rc::new(move |b, button| {
                 let (a, c) = (own.clone(), own.clone());
                 match button {
                     1 => b.blue_pick(&own),
                     3 => {
-                        let mut lines: Vec<(String, Do)> = vec![((if own.connected { "Disconnect" } else if own.paired { "Connect" } else { "Pair" }).into(), Rc::new(move |b: &mut Bar| b.blue_pick(&a)) as Do)];
+                        let label = if b.pages.pairing == own.address { "Cancel" } else if own.connected { "Disconnect" } else if own.paired { "Connect" } else { "Pair" };
+                        let mut lines: Vec<(String, Do)> = vec![(label.into(), Rc::new(move |b: &mut Bar| b.blue_pick(&a)) as Do)];
                         if own.paired {
                             lines.push(("Forget".into(), Rc::new(move |b: &mut Bar| b.blue_forget(&c))))
                         }
@@ -1058,12 +1090,21 @@ impl Bar {
                     }
                     _ => {}
                 }
-            }))
+            }));
+            if p.blue_say.0 == dev.path && !p.blue_say.1.is_empty() {
+                let (c, m) = (l.next(one), u.px(8.0));
+                u.c.fill(c, grey(BLOCK));
+                u.c.write(rect(c.x + m, c.y, c.w - 2 * m, c.h), &p.blue_say.1, 11.0, grey(WHITE), Align::Left);
+            }
+            if p.blue_code_for == dev.path {
+                let c = cells(l.next(one), u.gap, &[Cell::Share(1.0), Cell::Own(u.px(36.0))]);
+                u.field(c[0], "blue_code", Field { hint: "Code", kind: Kind::Digits, ..Field::default() });
+                u.tool(c[1], ("blue-ok", 0), Tool { sign: "arrow-right", ..Tool::default() }, click(|b| b.accept("blue_code")));
+            }
         }
         u.c.clip = whole;
         if !p.problem.is_empty() {
-            let (c, m) = (d.next(u.px(24.0)), u.px(8.0));
-            u.c.write(rect(c.x + m, c.y, c.w - 2 * m, c.h), &p.problem, 11.0, grey(WHITE), Align::Left);
+            self.words(u, d, &p.problem, WHITE, 11.0, 4.0, 4.0);
         }
         u.line(d.next(one), ("blue-more", 0), Line { sign: "keyboard", text: "Pair with a code", ..Line::default() }, click(|b| {
             b.leave_page();
