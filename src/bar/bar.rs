@@ -15,7 +15,7 @@ pub enum T {
     InSight, Propose, FileWait, DraftEnd, SpaceHold, WalkEnd, WalkShow, OldPins, ClosedEnd, UndoEnd, Remember, StartEnd, Reopen, Calm, Pairing,
     OpeningEnd, FlashEnd, Reloading, DetachEnd, GridAgain, FloatHold, PushAgain, PushSoon, Strays, Grab, LowSoon, LowWatch, LowRead,
     LowHold, Hold, EdgeScroll, SoundNext, Tuck, Left, Stepping, NumbersEnd, FillHold, RoomSoon, EdgeRate, ClosingEnd, ChromeStart, LastMinute, Titles,
-    Read, Heart, Airing, Aired, Status, Settled, ResizeRate, Taken, Levels, OptionsEnd, SashRest, Tick, DeckTick, NoteLife(u32), ZoomRest, Filling, PanelTick, Ages, DateRest, Warm(u8), Follow,
+    Read, Heart, Hush, Airing, Aired, Status, Settled, ResizeRate, Taken, Levels, OptionsEnd, SashRest, Tick, DeckTick, NoteLife(u32), ZoomRest, Filling, PanelTick, Ages, DateRest, Warm(u8), Follow,
 }
 pub type Done = Box<dyn FnOnce(&mut Bar, String)>;
 pub type Then = Box<dyn FnOnce(&mut Bar)>;
@@ -237,10 +237,10 @@ pub struct Bar {
     /// The empty windows of Chrome that wait out of sight and the page in each; the one that was just given a page.
     pub spares: Vec<(Win, i64)>,
     pub taken: Option<String>,
-    /// Those that Chrome is writing over right now, and those where it is done (air() in place.rs).
+    /// Those that Chrome is writing over right now, and those where it is done, since when (air() in place.rs).
     pub airing: Vec<String>,
     pub said: Vec<String>,
-    pub aired: HashSet<String>,
+    pub aired: HashMap<String, f64>,
     /// When each window of Chrome was last given a key that means nothing (hush() in place.rs).
     pub hushed: HashMap<String, f64>,
     pub taking: bool,
@@ -404,7 +404,8 @@ impl Bar {
     }
     pub fn dispatch(&mut self, calls: Vec<String>) {
         if !calls.is_empty() {
-            let all: Vec<String> = calls.iter().map(|c| format!("hl.dispatch({c})")).collect();
+            let still = self.air_still();
+            let all: Vec<String> = calls.iter().chain(&still).map(|c| format!("hl.dispatch({c})")).collect();
             self.hypr.ask(&format!("eval {}", all.join(" ")), |_, _| {})
         }
     }
@@ -767,6 +768,7 @@ impl Bar {
         }
         let gone = !self.last_active.is_empty() && !self.all.iter().any(|i| i.key == self.last_active);
         self.last_active = now.key.clone();
+        self.clock.restart(T::Hush, 100);
         if !low {
             let homes = &self.home_of;
             self.seen.retain(|k| *k != now.key && homes.contains_key(k));

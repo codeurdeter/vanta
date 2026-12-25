@@ -561,6 +561,13 @@ pub fn tab_index(items: &[Item], keys: &[String], item: &Item) -> i64 {
     let same: HashSet<&str> = items.iter().filter(|i| i.tab() && i.window == item.window).map(|i| &*i.key).collect();
     keys.iter().filter(|k| same.contains(&***k)).position(|k| *k == item.key).map_or(-1, |n| n as i64)
 }
+/// A page where someone writes to the owner: with the keyboard, it would say that they are there and that they have read.
+pub fn talks(url: &str, title: &str) -> bool {
+    const PLACES: [&str; 22] = ["whatsapp.com", "messenger.com", "facebook.com", "instagram.com", "discord.com", "slack.com", "telegram.org", "teams.microsoft.com", "teams.live.com", "teams.cloud.microsoft", "chat.google.com", "messages.google.com", "mail.google.com", "outlook.live.com", "outlook.office.com", "linkedin.com", "x.com", "twitter.com", "snapchat.com", "element.io", "reddit.com", "skype.com"];
+    let host = url.split_once("://").map_or("", |u| u.1).split(['/', '?', '#', ':']).next().unwrap_or("").to_ascii_lowercase();
+    let unread = title.strip_prefix('(').is_some_and(|t| t.starts_with(|c: char| c.is_ascii_digit())) || title.starts_with(['•', '*', '!', '●']);
+    unread || host.is_empty() || PLACES.iter().any(|p| host.strip_suffix(p).is_some_and(|h| h.is_empty() || h.ends_with('.')))
+}
 /// Alt+Tab: the row on the screen (empty: none of them), then the others from the last one seen, then those never seen.
 pub fn last_seen(now: &str, seen: &[String], rows: &[String]) -> Vec<String> {
     let old = seen.iter().filter(|k| rows.contains(k));
@@ -1297,5 +1304,14 @@ mod tests {
         // From an empty place, the first press is the last page seen.
         assert_eq!(last_seen("", &words("d b"), &rows)[1..], words("d b a c e"));
         assert_eq!(last_seen("a", &[], &words("a")), words("a"));
+    }
+    #[test]
+    fn a_conversation_out_of_sight_is_never_given_the_keyboard() {
+        for (url, title) in [("https://web.whatsapp.com/", "WhatsApp"), ("https://x.com/messages", "X"), ("https://app.slack.com/client/1", "Slack"), ("https://forum.fr/", "(3) Forum"), ("https://chat.exemple.fr/", "• Salon"), ("", "?")] {
+            assert!(talks(url, title), "{url} {title}")
+        }
+        for (url, title) in [("https://www.youtube.com/watch?v=1", "Un film (2026)"), ("https://netflix.com/", "Netflix"), ("https://github.com/a?b=https://x.com/", "a"), ("http://localhost:8080/", "code")] {
+            assert!(!talks(url, title), "{url} {title}")
+        }
     }
 }

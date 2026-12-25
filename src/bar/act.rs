@@ -257,9 +257,11 @@ impl Bar {
         if !self.online || self.detaching.is_some() || find::web(url).is_none() {
             return false;
         }
-        let Some(n) = self.spares.iter().position(|s| self.aired.contains(&s.0.address)).or((!self.spares.is_empty()).then_some(0)) else { return false };
+        let Some(n) = self.spares.iter().position(|s| self.aired.contains_key(&s.0.address)).or((!self.spares.is_empty()).then_some(0)) else { return false };
         let (mut w, page) = self.spares.remove(n);
         let a = w.address.clone();
+        // (its quarter of an hour began when Chrome wrote over it)
+        if let Some(at) = self.aired.get(&a) { self.hushed.insert(a.clone(), *at); }
         self.dispatch(vec![move_call(&a, EMPTY, true), strip_call(&a), focus_call(&a)]);
         self.send(json!({"op": "take", "url": url, "title": said, "id": page}));
         self.windows_text.clear();
@@ -987,11 +989,12 @@ impl Bar {
                 let heard = self.hypr.listen();
                 self.clock.restart(T::Heart, if heard { 30000 } else { 3000 });
                 self.read_windows();
-                self.hush();
-                if !self.airing.is_empty() && !self.clock.on(T::Aired) { self.air_end() }
+                self.hush(false);
+                if self.airing.is_empty() { self.air() } else if !self.clock.on(T::Aired) { self.air_end() }
                 self.poll_terminal(false)
             }
             T::Airing => self.air_full(),
+            T::Hush => self.hush(true),
             T::Aired => self.air_end(),
             T::Status => if self.page == "settings" { self.ask_status(); self.clock.restart(T::Status, 3000) },
             // The compositor does not announce resizes: read the result.

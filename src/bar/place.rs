@@ -1208,9 +1208,9 @@ impl Bar {
         let done = !self.clock.on(T::Aired);
         let (back, out): (Vec<String>, Vec<String>) = std::mem::take(&mut self.airing).into_iter().filter(|a| idle.iter().any(|w| w.address == *a)).partition(|a| done && away(a));
         self.airing = out;
-        self.aired.extend(back.into_iter().filter(|a| self.said.contains(a)));
+        self.aired.extend(back.into_iter().filter(|a| self.said.contains(a)).map(|a| (a, now())));
         // (one that was told again that it is full screen has everything to say again)
-        self.aired.retain(away);
+        self.aired.retain(|a, _| away(a));
         let idle: Vec<Win> = idle.into_iter().filter(|w| !self.airing.contains(&w.address)).collect();
         self.spares = idle.iter().filter(|w| w.view_name == "special:spare" && w.full_client == 2).filter_map(|w| Some((w.clone(), page(w)?))).collect();
         let mut calls: Vec<String> = idle.iter().filter(|w| w.view_name != "special:spare").map(|w| move_call(&w.address, "\"special:spare\"", false)).collect();
@@ -1226,33 +1226,50 @@ impl Bar {
     /// Chrome writes "To exit full screen…" over every window that comes to the full screen, and only counts its 4 seconds from the moment
     /// they are drawn: over an empty window that nobody sees, they wait for the page. So each one is put over the screen for a moment,
     /// at 1 % of its colours: nothing is seen, the pointer and the keyboard go through it, and Chrome has said it.
-    fn air(&mut self) {
+    /// It would say it again a quarter of an hour later: before that, each has its turn again, one at a time so that the others can be taken.
+    pub fn air(&mut self) {
         // (nothing is drawn over a game that has the whole screen)
         if !self.airing.is_empty() || self.focused().is_some_and(|w| w.full == 2) {
             return;
         }
-        self.airing = self.spares.iter().map(|s| s.0.address.clone()).filter(|a| !self.aired.contains(a)).collect();
+        self.airing = self.spares.iter().map(|s| s.0.address.clone()).filter(|a| !self.aired.contains_key(a)).collect();
         if self.airing.is_empty() {
-            return;
+            let old = self.aired.iter().filter(|(a, _)| self.spares.iter().any(|s| s.0.address == **a)).min_by(|a, b| a.1.total_cmp(b.1));
+            let Some(old) = old.filter(|(_, at)| now() - **at >= *HUSH * 0.9).map(|(a, _)| a.clone()) else { return };
+            self.airing.push(old)
         }
         // Out of the full screen first: what Chrome wrote while it was hidden is drawn already, and it would wait for it for ever.
         let calls = self.airing.iter().flat_map(|a| [tag(a, "+air"), float(a, true), move_call(a, "\"+0\"", false), pin(a, true), client_call(a, 0)]).collect();
-        self.spares.clear();
+        self.spares.retain(|s| !self.airing.contains(&s.0.address));
         self.said.clear();
         self.dispatch(calls);
         self.clock.restart(T::Airing, 300);
-        self.clock.restart(T::Aired, 6000)
+        self.clock.restart(T::Aired, 7500)
     }
     pub fn air_full(&mut self) {
         // (the full screen takes the pin away; without it, they would stay with the page of now when another one is opened)
-        self.dispatch(self.airing.iter().flat_map(|a| [strip_call(a), pin(a, true)]).collect())
+        self.dispatch(self.air_still())
     }
-    /// Another page came to the screen: they followed it, and the compositor took the full screen from them on the way.
-    pub fn air_again(&mut self) {
-        if self.clock.on(T::Aired) {
-            self.clock.restart(T::Airing, 60);
-            self.clock.restart(T::Aired, 5700)
+    /// When another page comes to the screen, they follow it and the compositor takes the full screen from them on the way: it is given
+    /// back in the same go, so that Chrome sees nothing and its seconds go on.
+    pub fn air_still(&self) -> Vec<String> {
+        if self.airing.is_empty() || !self.clock.on(T::Aired) || self.clock.on(T::Airing) {
+            return Vec::new();
         }
+        self.airing.iter().flat_map(|a| [strip_call(a), pin(a, true)]).collect()
+    }
+    /// The page was changed by someone else than the bar: Chrome has seen it, and writes from the beginning.
+    pub fn air_again(&mut self) {
+        if !self.clock.on(T::Aired) || self.clock.on(T::Airing) {
+            return;
+        }
+        self.hypr.ask("j/clients", |b, text| {
+            let list: Vec<Win> = serde_json::from_str::<Vec<Value>>(text).unwrap_or_default().iter().map(Win::read).collect();
+            if b.clock.on(T::Aired) && b.airing.iter().any(|a| list.iter().any(|w| w.address == *a && w.full_client != 2)) {
+                b.clock.restart(T::Airing, 20);
+                b.clock.restart(T::Aired, 7200)
+            }
+        })
     }
     /// Chrome leaves the full screen by itself when it could not write: such a window has its turn once more.
     pub fn air_end(&mut self) {
@@ -1264,15 +1281,40 @@ impl Bar {
             b.clock.restart(T::Read, 50)
         })
     }
-    /// It is written again at the first key or move of the pointer after a quarter of an hour without any, over a film for example. So the
-    /// page that has the keyboard is given a key that means nothing from time to time.
-    pub fn hush(&mut self) {
-        let Some(a) = self.focused().filter(|w| w.chrome()).map(|w| w.address.clone()).filter(|_| !self.needs()) else { return };
+    /// It is written again at the first key or move of the pointer after a quarter of an hour without any: over a film, or when a page
+    /// comes back that nobody has seen for that long. So from time to time the pages are given a key that means nothing. (Measured: the
+    /// pointer alone does not count, and any button takes the keyboard for good.)
+    /// Those out of sight get the keyboard for that instant: not a conversation, which would believe that it is being read. And the page
+    /// on the screen loses it: only when it has just changed (`moved`), under a film, or when it is not a page of Chrome; never in a game.
+    pub fn hush(&mut self, moved: bool) {
+        if self.needs() || self.grab.is_some() {
+            return;
+        }
         let t = now();
         self.hushed.retain(|a, _| self.windows.iter().any(|w| w.address == *a));
-        if t - *self.hushed.entry(a.clone()).or_insert(t) >= *HUSH {
-            self.dispatch(vec![format!("hl.dsp.send_shortcut({{mods=\"\",key=\"F24\",{}}})", win(&a))]);
-            self.hushed.insert(a, t);
+        let ages: Vec<(String, f64)> = self.windows.iter().filter(|w| w.chrome()).map(|w| (w.address.clone(), t - *self.hushed.entry(w.address.clone()).or_insert(t))).collect();
+        let front = self.focused().map_or(String::new(), |w| w.address.clone());
+        let film = self.items.iter().any(|i| i.address == front && i.sound.as_ref().is_some_and(|s| s.playing == Some(true)));
+        let free = self.focused().is_none_or(|f| f.bends() && f.full != 2 && (moved || film || !f.chrome()));
+        // Only the page in front of its window gets it. (One that is not known yet may be a conversation, one that sleeps would wake up.)
+        let deaf = |a: &str| {
+            let mut own = self.all.iter().filter(|i| i.address == a && i.pane).peekable();
+            own.peek().is_some() && own.all(|i| !i.discarded && !logic::talks(&i.url, &i.title))
+        };
+        let (ahead, mut away): (Vec<_>, Vec<_>) = ages.into_iter().partition(|a| a.0 == front);
+        away.retain(|a| free && a.1 >= *HUSH / 2.0 && deaf(&a.0));
+        if !away.iter().any(|a| a.1 >= if moved { *HUSH / 2.0 } else { *HUSH * 1.2 }) {
+            away.clear()
+        }
+        // The empty windows too, before their turn over the screen comes again: nothing in them minds.
+        let spare = if moved { *HUSH / 2.0 } else { *HUSH * 0.8 };
+        let empty: Vec<String> = self.spares.iter().map(|s| s.0.address.clone()).filter(|a| free && self.aired.get(a).is_some_and(|at| t - at >= spare)).collect();
+        for a in &empty { self.aired.insert(a.clone(), t); }
+        let due: Vec<String> = ahead.into_iter().filter(|a| a.1 >= *HUSH).chain(away).map(|a| a.0).collect();
+        self.hushed.extend(due.iter().map(|a| (a.clone(), t)));
+        let due: Vec<String> = due.into_iter().chain(empty).collect();
+        if !due.is_empty() {
+            self.dispatch(due.iter().map(|a| format!("hl.dsp.send_shortcut({{mods=\"\",key=\"F24\",{}}})", win(a))).collect())
         }
     }
     pub fn spare_taken(&mut self) {
